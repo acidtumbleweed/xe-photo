@@ -19,36 +19,92 @@
 
 export const DEFAULTS = {
   exposure: 0, brightness: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
-  temperature: 0, tint: 0, vibrance: 0, saturation: 0, wb_r: 1, wb_b: 1,
+  temperature: 0, tint: 0, vibrance: 0, saturation: 0, toning: 0, toning_hue: 38, wb_r: 1, wb_b: 1,
   clarity: 0, sharpen: 0, sharpen_radius: 1, sharpen_masking: 0, noise: 0, noise_colour: 0,
   aperture: 0, focus_size: 30, focus_x: 0.5, focus_y: 0.5, vignette: 0, vignette_mid: 50, vignette_feather: 50, grain: 0,
 };
 
+/** Each setting's range: [min, max]. Same as Develop::SLIDERS (a test compares them). */
+export const RANGES = {
+  exposure: [-5, 5], brightness: [-100, 100], contrast: [-100, 100], highlights: [-100, 100], shadows: [-100, 100],
+  whites: [-100, 100], blacks: [-100, 100], temperature: [-100, 100], tint: [-100, 100], vibrance: [-100, 100],
+  saturation: [-100, 100], toning: [0, 100], toning_hue: [0, 360], wb_r: [0.25, 4], wb_b: [0.25, 4],
+  clarity: [-100, 100], sharpen: [0, 150], sharpen_radius: [0.5, 3], sharpen_masking: [0, 100], noise: [0, 100],
+  noise_colour: [0, 100], aperture: [0, 10], focus_size: [0, 100], focus_x: [0, 1], focus_y: [0, 1],
+  vignette: [-100, 100], vignette_mid: [0, 100], vignette_feather: [0, 100], grain: [0, 100],
+};
+
+/** Set by a tool on the photo (white balance picker, focus point): never part of a template. */
+export const HIDDEN = ['wb_r', 'wb_b', 'focus_x', 'focus_y'];
+
 /** The Aperture slider's stops (index = the setting): 0 = as shot. Same as Develop::APERTURES. */
 export const APERTURES = [0, 16, 11, 8, 5.6, 4, 2.8, 2, 1.4, 1.2, 0.95];
 
-/** Picture styles, like a camera's: each sets only the settings it names (the rest stay as they are). */
-export const LOOKS = {
-  Standard: { contrast: 0, saturation: 0, vibrance: 0, clarity: 0, sharpen: 0 },
-  Neutral: { contrast: -15, saturation: -10, vibrance: 0, clarity: 0, sharpen: 0 },
-  Vivid: { contrast: 15, saturation: 20, vibrance: 20, clarity: 10, sharpen: 30 },
-  Portrait: { contrast: -5, saturation: -5, vibrance: 10, clarity: -15, sharpen: 0 },
-  Landscape: { contrast: 10, saturation: 5, vibrance: 30, clarity: 20, sharpen: 40 },
-  Monochrome: { saturation: -100, vibrance: 0, contrast: 15, clarity: 10 },
+/**
+ * Built-in templates: where each setting it names goes at 100% (in between, it's that part of the way from the
+ * default). They add to the photo's own settings, so the sliders stay the photo's own.
+ */
+export const TEMPLATES = {
+  'B/W': { saturation: -100, contrast: 20, clarity: 15, blacks: -10 },
+  Sepia: { saturation: -100, toning: 60, toning_hue: 38, contrast: 10, highlights: -15, vignette: -25, grain: 15 },
+  Vivid: { contrast: 15, saturation: 20, vibrance: 25, clarity: 10, sharpen: 30 },
+  Portrait: { contrast: -5, saturation: -5, vibrance: 10, clarity: -20, temperature: 5, shadows: 10 },
+  Sport: { contrast: 20, clarity: 30, sharpen: 60, sharpen_masking: 30, vibrance: 25, saturation: 10, shadows: 15 },
+  Environment: { vibrance: 35, saturation: 5, clarity: 25, highlights: -30, shadows: 25, sharpen: 40 },
+  Indoor: { exposure: 0.3, temperature: -18, highlights: -15, shadows: 30, noise: 30, noise_colour: 40 },
+  Sunset: { temperature: 30, tint: 10, vibrance: 30, saturation: 15, highlights: -40, contrast: 10, vignette: -20 },
+  City: { clarity: 35, contrast: 15, temperature: -10, vibrance: -10, saturation: -10, sharpen: 40, blacks: -10 },
+  'Rainy day': { temperature: -15, contrast: -10, saturation: -20, highlights: -20, shadows: 15, clarity: 10, vignette: -15 },
+  Nighttime: { exposure: 0.5, highlights: -40, shadows: 30, blacks: -15, contrast: 10, temperature: -10, noise: 40, noise_colour: 60 },
 };
 
+const clampTo = (k, v) => Math.min(RANGES[k][1], Math.max(RANGES[k][0], v));
+
+/** Only known template values, within range, never the hidden ones. */
+export function templateValues(values) {
+  const out = {};
+  for (const [k, v] of Object.entries(values || {})) {
+    if (k in DEFAULTS && !HIDDEN.includes(k) && Number.isFinite(Number(v))) out[k] = clampTo(k, Number(v));
+  }
+  return out;
+}
+
+/**
+ * The settings, known keys only, plus the template the photo uses (`template`: { name, amount 0..100, values }:
+ * a copy of the template's values, so changing a template later never changes photos already edited with it).
+ */
 export function clean(settings) {
   const out = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) {
     const v = Number(settings?.[k]);
     if (settings && k in settings && Number.isFinite(v)) out[k] = v;
   }
+  const t = settings?.template;
+  if (t && typeof t === 'object' && Number(t.amount) > 0) {
+    const values = templateValues(t.values);
+    if (Object.keys(values).length) out.template = { name: String(t.name || '').slice(0, 60), amount: Math.min(100, Number(t.amount)), values };
+  }
   return out;
+}
+
+/** What gets developed: the photo's settings with its template added, that part of the way. */
+export function resolve(settings) {
+  const s = clean(settings);
+  const t = s.template;
+  delete s.template;
+  if (!t) return s;
+  const f = t.amount / 100;
+  for (const [k, v] of Object.entries(t.values)) {
+    // Toning's hue is a direction, not an amount: the template's hue, unless the photo picked its own.
+    if (k === 'toning_hue') { if (s.toning_hue === DEFAULTS.toning_hue) s.toning_hue = v; continue; }
+    s[k] = clampTo(k, s[k] + (v - DEFAULTS[k]) * f);
+  }
+  return s;
 }
 
 export function isDefault(settings) {
   const s = clean(settings);
-  return Object.keys(DEFAULTS).every((k) => Math.abs(s[k] - DEFAULTS[k]) < 1e-9);
+  return !s.template && Object.keys(DEFAULTS).every((k) => Math.abs(s[k] - DEFAULTS[k]) < 1e-9);
 }
 
 // region transfer functions
@@ -303,7 +359,7 @@ const smoothstep = (a, b, x) => { const t = x <= a ? 0 : x >= b ? 1 : (x - a) / 
 
 /** How far, in the original's pixels, the spatial steps reach (an export strip's margin). */
 export function reach(settings, fullW, fullH, shotAperture) {
-  const s = clean(settings);
+  const s = resolve(settings);
   const diag = Math.hypot(fullW, fullH);
   let sigma = 0;
   if (s.noise > 0) sigma = Math.max(sigma, 1.5);
@@ -347,7 +403,7 @@ export const RAW_BASELINE = 1.5;
  * the preview, so every strip rolls highlights back alike).
  */
 export function headroomOf(img, settings, baseline = 0) {
-  const [mr, mg, mb] = multipliers(clean(settings), baseline);
+  const [mr, mg, mb] = multipliers(resolve(settings), baseline);
   return headroom(img.data, mr, mg, mb);
 }
 
@@ -359,7 +415,7 @@ export function headroomOf(img, settings, baseline = 0) {
  * baseline = EV added (RAW_BASELINE for RAW files), headroom = headroomOf() for a picture developed in parts.
  */
 export function developImg(img, settings, opts = {}) {
-  const s = clean(settings);
+  const s = resolve(settings);
   const { width: w, height: h } = img;
   const n = w * h;
   const scale = opts.scale ?? 1;
@@ -393,34 +449,55 @@ export function developImg(img, settings, opts = {}) {
     base = cache.lens;
   }
 
+  // Each stage's result is kept (with `cache`) under a key of what it depends on: moving a later slider
+  // (sharpening, vignette, grain, saturation…) only redoes the steps from there.
+  const baseKey = `${base === cache.nr ? cache.nrKey : ''}|${base === cache.lens ? cache.lensKey : ''}|${scale}|${offX}|${offY}|${fullW}|${fullH}|${opts.baseline}`;
+  const same = (k, key) => cache.stageFor === img && cache[k] === key;
+
   // 2. White balance and exposure.
   const [mr, mg, mb] = multipliers(s, opts.baseline);
 
   // 3. Tone: the curve on perceptual luminance, then clarity.
-  const V = new Float32Array(n);   // perceptual luminance after the curve
-  const L0 = new Float32Array(n);  // linear luminance before it
-  // Highlights − brings back what's past white (a RAW's headroom): measure how far it goes first.
-  const curve = toneCurve(s, s.highlights < 0 ? (opts.headroom ?? headroom(base, mr, mg, mb)) : 1);
-  balance(base, L0, V, mr, mg, mb, curve);
-  if (s.clarity !== 0) {
-    const sigma = clarityFrac * diagFull * scale;
-    if (sigma > 0.5) {
-      const Vb = blur(V, w, h, sigma);
-      const k = s.clarity / 100 * (s.clarity > 0 ? 0.9 : 0.6);
-      for (let i = 0; i < n; i++) {
-        const v = V[i];
-        const m = v <= 0 ? 0 : v >= 1 ? 0 : 4 * v * (1 - v); // midtones most
-        V[i] = Math.max(0, v + k * (v - Vb[i]) * m);
+  const toneKey = [baseKey, mr, mg, mb, s.blacks, s.shadows, s.brightness, s.contrast, s.highlights, s.whites,
+    s.clarity, opts.headroom].join('|');
+  let V, L0;
+  if (same('toneKey', toneKey)) ({ V, L0 } = cache);
+  else {
+    V = new Float32Array(n);   // perceptual luminance after the curve
+    L0 = new Float32Array(n);  // linear luminance before it
+    // Highlights − brings back what's past white (a RAW's headroom): measure how far it goes first.
+    const curve = toneCurve(s, s.highlights < 0 ? (opts.headroom ?? headroom(base, mr, mg, mb)) : 1);
+    balance(base, L0, V, mr, mg, mb, curve);
+    if (s.clarity !== 0) {
+      const sigma = clarityFrac * diagFull * scale;
+      if (sigma > 0.5) {
+        const Vb = blur(V, w, h, sigma);
+        const k = s.clarity / 100 * (s.clarity > 0 ? 0.9 : 0.6);
+        for (let i = 0; i < n; i++) {
+          const v = V[i];
+          const m = v <= 0 ? 0 : v >= 1 ? 0 : 4 * v * (1 - v); // midtones most
+          V[i] = Math.max(0, v + k * (v - Vb[i]) * m);
+        }
       }
     }
+    Object.assign(cache, { V, L0, toneKey, colourKey: null, stageFor: img });
   }
 
-  // 4. To sRGB, colour, then sharpening, vignette and grain.
-  const E = new Float32Array(n * 3);
-  toColour(base, mr, mg, mb, L0, V, E, 1 + s.saturation / 100, s.vibrance / 100);
+  // 4. To sRGB, colour and toning, then sharpening, vignette and grain.
+  const colourKey = [toneKey, s.saturation, s.vibrance, s.toning, s.toning_hue].join('|');
+  let E;
+  if (same('colourKey', colourKey)) E = cache.E;
+  else {
+    E = new Float32Array(n * 3);
+    toColour(base, mr, mg, mb, L0, V, E, 1 + s.saturation / 100, s.vibrance / 100);
+    if (s.toning > 0) tone(E, s.toning / 100, s.toning_hue);
+    Object.assign(cache, { E, colourKey, sharpKey: null });
+  }
 
+  const sharpKey = [colourKey, s.sharpen, s.sharpen_radius, s.sharpen_masking].join('|');
   let sharpDiff = null;
-  if (s.sharpen > 0) {
+  if (same('sharpKey', sharpKey)) sharpDiff = cache.sharpDiff;
+  else if (s.sharpen > 0) {
     const sigma = s.sharpen_radius * scale;
     if (sigma > 0.15) {
       const Y = new Float32Array(n);
@@ -440,6 +517,7 @@ export function developImg(img, settings, opts = {}) {
       }
     }
   }
+  Object.assign(cache, { sharpDiff, sharpKey });
 
   const out = new Uint8ClampedArray(n * 4);
   finish(E, sharpDiff, out, w, h, s, scale, fullW, fullH, offX, offY, opts.histogram || []);
@@ -454,6 +532,26 @@ function balance(base, L0, V, mr, mg, mb, curve) {
     const L = 0.2126 * base[j] * mr + 0.7152 * base[j + 1] * mg + 0.0722 * base[j + 2] * mb;
     L0[i] = L;
     V[i] = curve === null ? enc(L) : lookup(curve, enc(L));
+  }
+}
+
+/**
+ * Toning: every pixel towards its own lightness in one colour (hue in degrees: ~38 = sepia, ~210 = cyanotype),
+ * `a` of the way. On a black and white picture that's a toned print; on a colour one, a colour grade.
+ */
+function tone(E, a, hue) {
+  const h = (hue % 360) / 60;
+  const x = 1 - Math.abs((h % 2) - 1);
+  const [r0, g0, b0] = h < 1 ? [1, x, 0] : h < 2 ? [x, 1, 0] : h < 3 ? [0, 1, x] : h < 4 ? [0, x, 1] : h < 5 ? [x, 0, 1] : [1, 0, x];
+  // A soft version of that colour (a third of the way from white), scaled so its lightness is 1.
+  let tr = 1 + (r0 - 1) * 0.35, tg = 1 + (g0 - 1) * 0.35, tb = 1 + (b0 - 1) * 0.35;
+  const l = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
+  tr /= l; tg /= l; tb /= l;
+  for (let j = 0; j < E.length; j += 3) {
+    const L = 0.2126 * E[j] + 0.7152 * E[j + 1] + 0.0722 * E[j + 2];
+    // Strongest in the midtones: black stays black, white stays (nearly) white, as a toned print.
+    const k = a * Math.min(1, 4 * L * (1 - Math.min(1, L)) + 0.25);
+    E[j] += (L * tr - E[j]) * k; E[j + 1] += (L * tg - E[j + 1]) * k; E[j + 2] += (L * tb - E[j + 2]) * k;
   }
 }
 

@@ -1,8 +1,8 @@
 <layout title="{photo[name]} · xe-photo" script="editor" page="editor-page">
 <div class="editor" data-path="{photo[path]}" data-image="{photo[image]}" data-settings="{settings}"
-     data-raw="{photo[raw]}" data-editable="{photo[editable]}" data-raw-data="{photo[rawData]}"
-     data-aperture="{photo[aperture]}" data-export-name="{photo[exportName]}" data-export-dir="{photo[exportDir]}"
-     data-prev="{prev}" data-next="{next}" data-back="{back}">
+     data-templates="{templates}" data-raw="{photo[raw]}" data-editable="{photo[editable]}"
+     data-raw-data="{photo[rawData]}" data-aperture="{photo[aperture]}" data-export-name="{photo[exportName]}"
+     data-export-dir="{photo[exportDir]}" data-prev="{prev}" data-next="{next}" data-back="{back}">
     <header class="toolbar editor-bar">
         <a class="button" href="{back}" title="Back to {sourceName} (Esc)">← {sourceName}</a>
         <div class="toolbar-title">
@@ -10,7 +10,11 @@
             <span class="muted">{position}</span>
         </div>
         <span class="save-state muted" aria-live="polite"></span>
-        <button type="button" data-zoom title="See it at 100% (Z, or double-click the photo)">100%</button>
+        <div class="zoom-control" role="group" aria-label="Zoom">
+            <button type="button" class="icon-button" data-zoom-out title="Zoom out (−, or scroll)">−</button>
+            <select data-zoom-level title="Zoom (Z = fit / 100%, 0 = fit, 1 = 100%)" aria-label="Zoom level"></select>
+            <button type="button" class="icon-button" data-zoom-in title="Zoom in (+, or scroll)">+</button>
+        </div>
         <button type="button" data-before title="Hold to see the original (\)">Before</button>
         <button type="button" data-reset-all title="Every setting back to where it started">Reset</button>
         <button type="button" class="primary" data-export>Export…</button>
@@ -18,6 +22,7 @@
 
     <div class="stage">
         <if cond="{prev}"><a class="nav-arrow prev" href="{prev}" title="Previous (←)">‹</a></if>
+        <canvas class="backdrop" aria-hidden="true" hidden></canvas>
         <canvas class="picture" aria-label="{photo[name]}"></canvas>
         <div class="focus-mark" hidden></div>
         <div class="stage-hint" hidden></div>
@@ -26,35 +31,66 @@
     </div>
 
     <aside class="panel">
-        <canvas class="histogram" width="256" height="100" aria-label="Histogram"></canvas>
+        <div class="panel-top">
+            <canvas class="histogram" width="256" height="100" aria-label="Histogram"></canvas>
+        </div>
         <if cond="{photo[rawHint]}">
             <p class="note">This is the preview your camera stored inside the RAW file. {photo[rawHint]}</p>
         </if>
-        <fieldset class="group looks">
-            <legend>Look</legend>
-            <div class="chips" data-looks></div>
-        </fieldset>
+
+        <details class="section" data-section="Templates">
+            <summary><span class="section-name">Templates</span><span class="section-dot" title="Changed"></span>
+                <button type="button" class="section-reset" data-template-none title="No template">↺</button></summary>
+            <div class="section-body">
+                <div class="template-grid" data-templates-list></div>
+                <div class="slider template-amount" hidden>
+                    <label for="s-template-amount" title="Double-click for 100%">
+                        <span>Amount</span><output id="o-template-amount"></output>
+                    </label>
+                    <input type="range" id="s-template-amount" min="0" max="100" step="1" value="100" data-template-amount>
+                </div>
+                <div class="template-actions">
+                    <button type="button" class="link-button" data-template-save-open>Save these settings as a template…</button>
+                    <button type="button" class="link-button danger" data-template-delete hidden>Delete this template</button>
+                </div>
+                <form class="template-save" data-template-save hidden>
+                    <input type="text" name="name" maxlength="60" placeholder="Template name" required>
+                    <button type="submit" class="primary">Save</button>
+                    <button type="button" data-template-save-cancel>Cancel</button>
+                </form>
+            </div>
+        </details>
+
         <foreach collection="{groups}" as="group">
-            <fieldset class="group">
-                <legend>{group[name]}</legend>
-                <if cond="{group[colour]}">
-                    <div class="chips wb" role="group" aria-label="White balance">
-                        <button type="button" data-wb="shot" title="The white balance the camera chose">As shot</button>
-                        <button type="button" data-wb="auto" title="Make the photo's average neutral">Auto</button>
-                        <button type="button" data-wb="pick" title="Then click something that should be white or grey (I)">Pick neutral</button>
-                    </div>
-                </if>
-                <foreach collection="{group[sliders]}" as="slider"><slider slider="{slider}" /></foreach>
-                <if cond="{group[lens]}">
-                    <div class="chips">
-                        <button type="button" data-focus title="Then click what should stay sharp (F)">Set focus point</button>
-                    </div>
-                </if>
-            </fieldset>
+            <details class="section" data-section="{group[name]}">
+                <summary><span class="section-name">{group[name]}</span><span class="section-dot" title="Changed"></span>
+                    <button type="button" class="section-reset" data-section-reset title="Reset {group[name]}">↺</button></summary>
+                <div class="section-body">
+                    <if cond="{group[colour]}">
+                        <div class="chips wb" role="group" aria-label="White balance">
+                            <button type="button" data-wb="shot" title="The white balance the camera chose">As shot</button>
+                            <button type="button" data-wb="auto" title="Make the photo's average neutral">Auto</button>
+                            <button type="button" data-wb="pick" title="Then click something that should be white or grey (I)">Pick neutral</button>
+                        </div>
+                    </if>
+                    <foreach collection="{group[sliders]}" as="slider"><slider slider="{slider}" /></foreach>
+                    <if cond="{group[lens]}">
+                        <div class="chips">
+                            <button type="button" data-focus title="Then click what should stay sharp (F)">Set focus point</button>
+                        </div>
+                    </if>
+                </div>
+            </details>
         </foreach>
-        <dl class="info">
-            <foreach collection="{info}" as="row"><dt>{row[label]}</dt><dd>{row[value]}</dd></foreach>
-        </dl>
+
+        <details class="section" data-section="Info">
+            <summary><span class="section-name">Photo info</span></summary>
+            <div class="section-body">
+                <dl class="info">
+                    <foreach collection="{info}" as="row"><dt>{row[label]}</dt><dd>{row[value]}</dd></foreach>
+                </dl>
+            </div>
+        </details>
     </aside>
 </div>
 <div class="toast" role="status" hidden></div>

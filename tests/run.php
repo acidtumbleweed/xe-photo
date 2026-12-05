@@ -13,6 +13,7 @@ use XePhoto\Previews;
 use XePhoto\Raw;
 use XePhoto\Sources;
 use XePhoto\Store;
+use XePhoto\Templates;
 use XePhoto\Tests\Fixtures;
 
 $tmp = sys_get_temp_dir() . '/xe-photo-test-' . getmypid();
@@ -144,11 +145,37 @@ check('Develop groups: Light, Colour, Detail, Lens', array_column(Develop::Group
 check('hidden settings (white balance, focus point) are no sliders', !in_array('wb_r', array_column(array_merge(...array_column(Develop::Groups([]), 'sliders')), 'key'), true));
 check('Clean keeps 4 decimals for fine settings', Develop::Clean(['wb_r' => 1.23456, 'focus_x' => 2])['wb_r'] === 1.2346 && Develop::Clean(['focus_x' => 2])['focus_x'] === 1.0);
 // The window's pipeline (develop.js) must know the same settings with the same defaults, and the same apertures.
-$js = shell_exec('node --input-type=module -e ' . escapeshellarg("import { DEFAULTS, APERTURES } from '" . __DIR__ . "/../public/js/develop.js'; console.log(JSON.stringify({ DEFAULTS, APERTURES }))"));
+$js = shell_exec('node --input-type=module -e ' . escapeshellarg("import { DEFAULTS, APERTURES, RANGES, TEMPLATES } from '" . __DIR__ . "/../public/js/develop.js'; console.log(JSON.stringify({ DEFAULTS, APERTURES, RANGES, TEMPLATES }))"));
 $js = json_decode((string)$js, true);
 $php = array_map(fn($s) => $s[5], Develop::SLIDERS);
 check('develop.js DEFAULTS = Develop::SLIDERS', is_array($js) && array_map('floatval', $js['DEFAULTS']) == array_map('floatval', $php) && array_keys($js['DEFAULTS']) === array_keys($php), json_encode($js['DEFAULTS'] ?? null));
 check('develop.js APERTURES = Develop::APERTURES', is_array($js) && array_map('floatval', $js['APERTURES']) == array_map('floatval', Develop::APERTURES));
+$rangeOk = true;
+foreach (Develop::SLIDERS as $k => $sl)
+    if (isset($js['RANGES'][$k]) && ((float)$js['RANGES'][$k][0] != (float)$sl[2] || (float)$js['RANGES'][$k][1] != (float)$sl[3])) $rangeOk = false;
+check('develop.js RANGES = Develop::SLIDERS min/max', is_array($js) && $rangeOk && count($js['RANGES'] ?? []) > 0, json_encode($js['RANGES'] ?? null));
+$tplOk = true;
+foreach ($js['TEMPLATES'] ?? [] as $name => $values)
+    if (Develop::TemplateValues($values) != $values) $tplOk = false;
+check('every built-in template uses known, in-range, non-hidden settings', $tplOk && count($js['TEMPLATES'] ?? []) >= 11);
+
+// Templates: a photo keeps the template's name, amount and a copy of its values.
+$c = Develop::Clean(['template' => ['name' => 'Sepia', 'amount' => 150, 'values' => ['saturation' => -100, 'wb_r' => 2, 'nonsense' => 1]]]);
+check('Clean: a template is kept, amount clamped, values filtered', ($c['template']['amount'] ?? null) == 100 && $c['template']['values'] == ['saturation' => -100], json_encode($c));
+check('Clean: a template at 0% is dropped', !isset(Develop::Clean(['template' => ['name' => 'B/W', 'amount' => 0, 'values' => ['saturation' => -100]]])['template']));
+check('IsDefault: false with a template', !Develop::IsDefault($c) && Develop::IsDefault([]));
+$templates = new Templates($store);
+try { $templates->Save('  ', ['exposure' => 1]); $ok = false; } catch (InvalidArgumentException) { $ok = true; }
+check('Templates: a name is needed', $ok);
+try { $templates->Save('Flat', ['exposure' => 0]); $ok = false; } catch (InvalidArgumentException) { $ok = true; }
+check('Templates: all-default settings are refused', $ok);
+$t = $templates->Save('Warm  night', ['exposure' => 0.5, 'temperature' => 30, 'contrast' => 0, 'wb_r' => 2]);
+check('Templates: saved without defaults or hidden settings', $t['name'] === 'Warm night' && $t['values'] == ['exposure' => 0.5, 'temperature' => 30], json_encode($t));
+$templates->Save('Cool', ['temperature' => -20]);
+$t2 = $templates->Save('warm night', ['exposure' => 1]);
+check('Templates: the same name replaces it, sorted by name', array_column($templates->All(), 'name') === ['Cool', 'warm night'] && $templates->All()[1]['values'] == ['exposure' => 1.0]);
+$templates->Delete($t2['id']);
+check('Templates: Delete', array_column($templates->All(), 'name') === ['Cool']);
 
 $store->Set('folders', []);
 $f = $sources->AddFolder($lib);

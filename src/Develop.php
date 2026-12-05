@@ -25,6 +25,8 @@ final class Develop
         'tint' => ['Tint', 'Colour', -100, 100, 1, 0, ''],
         'vibrance' => ['Vibrance', 'Colour', -100, 100, 1, 0, ''],
         'saturation' => ['Saturation', 'Colour', -100, 100, 1, 0, ''],
+        'toning' => ['Toning', 'Colour', 0, 100, 1, 0, ''],
+        'toning_hue' => ['Hue', 'Colour', 0, 360, 1, 38, ''],
         'wb_r' => ['Red balance', 'Colour', 0.25, 4, 0.0001, 1, 'hidden'],
         'wb_b' => ['Blue balance', 'Colour', 0.25, 4, 0.0001, 1, 'hidden'],
 
@@ -48,7 +50,10 @@ final class Develop
     /** The Aperture slider's stops: 0 = as shot (no blur added), then wider and wider. Keep develop.js's in step. */
     public const APERTURES = [0, 16, 11, 8, 5.6, 4, 2.8, 2, 1.4, 1.2, 0.95];
 
-    /** Only known settings, as numbers inside their ranges (older edits get the new ones' defaults). */
+    /**
+     * Only known settings, as numbers inside their ranges (older edits get the new ones' defaults), plus the
+     * template the photo uses: ['name', 'amount' 1..100, 'values' => a copy of its values] (develop.js resolve()).
+     */
     public static function Clean(array $settings): array
     {
         $out = [];
@@ -58,11 +63,38 @@ final class Develop
             $v = is_numeric($v) && is_finite((float)$v) ? (float)$v : (float)$default;
             $out[$key] = round(max($min, min($max, $v)), $step < 0.01 ? 4 : 2);
         }
+        $t = $settings['template'] ?? null;
+        if (is_array($t) && is_numeric($t['amount'] ?? null) && (float)$t['amount'] > 0)
+        {
+            $values = self::TemplateValues(is_array($t['values'] ?? null) ? $t['values'] : []);
+            if ($values)
+                $out['template'] = [
+                    'name' => mb_substr(trim((string)($t['name'] ?? '')), 0, 60),
+                    'amount' => round(min(100, (float)$t['amount']), 2),
+                    'values' => $values,
+                ];
+        }
+        return $out;
+    }
+
+    /** A template's values: known settings only, within range, never one set by a tool on the photo. */
+    public static function TemplateValues(array $values): array
+    {
+        $out = [];
+        foreach ($values as $key => $v)
+        {
+            $s = self::SLIDERS[$key] ?? null;
+            if ($s === null || $s[6] === 'hidden' || !is_numeric($v) || !is_finite((float)$v))
+                continue;
+            $out[$key] = round(max($s[2], min($s[3], (float)$v)), $s[4] < 0.01 ? 4 : 2);
+        }
         return $out;
     }
 
     public static function IsDefault(array $settings): bool
     {
+        if (isset($settings['template']))
+            return false;
         foreach (self::SLIDERS as $key => $s)
             if (abs(($settings[$key] ?? $s[5]) - $s[5]) > 1e-9)
                 return false;
@@ -81,7 +113,7 @@ final class Develop
                 continue;
             $groups[$group][] = [
                 'key' => $key, 'label' => $label, 'min' => $min, 'max' => $max, 'step' => $step,
-                'default' => $default, 'value' => $settings[$key], 'sub' => in_array($key, ['sharpen_radius', 'sharpen_masking', 'focus_size', 'vignette_mid', 'vignette_feather'], true),
+                'default' => $default, 'value' => $settings[$key], 'sub' => in_array($key, ['toning_hue', 'sharpen_radius', 'sharpen_masking', 'focus_size', 'vignette_mid', 'vignette_feather'], true),
             ];
         }
         return array_map(fn($name, $sliders) => [

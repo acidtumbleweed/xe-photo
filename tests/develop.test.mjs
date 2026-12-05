@@ -1,6 +1,6 @@
 // The develop pipeline's behaviour: node tests/develop.test.mjs
 import {
-  develop, developImg, isDefault, clean, DEFAULTS, APERTURES, LOOKS, parsePPM, cropU16, shrinkImg, reach, headroomOf,
+  develop, developImg, isDefault, clean, DEFAULTS, APERTURES, TEMPLATES, RANGES, resolve, parsePPM, cropU16, shrinkImg, reach, headroomOf,
   neutralFrom, autoWhite, RAW_BASELINE, blur,
 } from '../public/js/develop.js';
 
@@ -163,7 +163,7 @@ const variance = (bytes, x0, y0, n) => {
   check('picking a neutral makes it grey', Math.abs(at(fixed, 5, 5, 0) - at(fixed, 5, 5, 2)) <= 2, `${at(fixed, 5, 5, 0)} ${at(fixed, 5, 5, 1)} ${at(fixed, 5, 5, 2)}`);
   const auto = autoWhite(cast);
   check('auto white balance finds the cast', auto.wb_r < 1 && auto.wb_b > 1, JSON.stringify(auto));
-  check('looks only name known settings', Object.values(LOOKS).every((l) => Object.keys(l).every((k) => k in DEFAULTS)));
+  check('templates only name known settings, within range', Object.values(TEMPLATES).every((l) => Object.entries(l).every(([k, v]) => k in DEFAULTS && v >= RANGES[k][0] && v <= RANGES[k][1])));
 }
 
 {
@@ -213,6 +213,40 @@ const variance = (bytes, x0, y0, n) => {
 
 // endregion
 
+
+{
+  // Templates: applied by an amount, from the default to the template's values, on top of the photo's own.
+  const t = { name: 'Sunset', amount: 50, values: TEMPLATES.Sunset };
+  const r = resolve({ temperature: 10, template: t });
+  check('a template at 50% goes half way (added to the photo\'s own)', r.temperature === 10 + 15 && r.highlights === -20, JSON.stringify(r));
+  check('…at 100% all the way, clamped to the range', resolve({ temperature: 90, template: { ...t, amount: 100 } }).temperature === 100);
+  check('…at 0% it\'s gone', !('template' in clean({ template: { ...t, amount: 0 } })) && isDefault({ template: { ...t, amount: 0 } }));
+  check('a template makes a photo edited', !isDefault({ template: t }));
+  check('template values: only known, never the white balance or focus point', JSON.stringify(clean({ template: { name: 'x', amount: 100, values: { wb_r: 2, foo: 1, exposure: 9 } } }).template.values) === '{"exposure":5}');
+  const bw = developImg(img(() => [0.3, 0.15, 0.08]), { template: { name: 'B/W', amount: 100, values: TEMPLATES['B/W'] } });
+  check('B/W is grey', Math.abs(at(bw, 5, 5, 0) - at(bw, 5, 5, 2)) <= 1);
+  const sep = developImg(img(() => [0.18, 0.18, 0.18]), { template: { name: 'Sepia', amount: 100, values: TEMPLATES.Sepia } });
+  check('Sepia is warm brown', at(sep, 80, 60, 0) > at(sep, 80, 60, 1) && at(sep, 80, 60, 1) > at(sep, 80, 60, 2) + 8, `${at(sep, 80, 60, 0)} ${at(sep, 80, 60, 1)} ${at(sep, 80, 60, 2)}`);
+  const cool = developImg(flat(0.18), { toning: 80, toning_hue: 210 });
+  check('toning: another hue, another colour (210° = blue)', at(cool, 80, 60, 2) > at(cool, 80, 60, 0) + 8);
+  check('toning keeps black black', at(developImg(flat(0), { toning: 100 }), 5, 5, 0) === 0);
+}
+
+{
+  // The stage cache: whatever is moved and in whatever order, the same as developing from nothing.
+  const scene = img((x, y) => [0.05 + 0.4 * (((x >> 2) + (y >> 3)) & 1), 0.1 + 0.002 * x, 0.3 - 0.001 * y]);
+  const cache = {};
+  const steps = [{ exposure: 0.5 }, { exposure: 0.5, saturation: 30 }, { exposure: 0.5, saturation: 30, sharpen: 50 },
+    { exposure: 0.5, saturation: 30, sharpen: 50, vignette: -40 }, { exposure: 0.5, noise: 30, saturation: 30 },
+    { exposure: 0.5, saturation: 30 }, { contrast: 20, aperture: 8, toning: 30 }, { contrast: 20, toning: 30 }, {}];
+  let ok = true, which = '';
+  for (const st of steps) {
+    const a = developImg(scene, st, { cache, shotAperture: 8 }), b = developImg(scene, st, { shotAperture: 8 });
+    if (a.some((v, i) => v !== b[i])) { ok = false; which = JSON.stringify(st); break; }
+  }
+  check('stage cache = developing from nothing, step after step', ok, which);
+}
+
 // Speed: a 2-megapixel preview.
 const big = { data: new Uint8ClampedArray(1920 * 1080 * 4).map((_, i) => (i * 7) & 255), width: 1920, height: 1080 };
 const out = { data: new Uint8ClampedArray(big.data.length), width: 1920, height: 1080 };
@@ -227,6 +261,17 @@ const cal = (() => {
   return (performance.now() - t) / 5;
 })();
 check(`a 1920×1080 preview in ${ms.toFixed(0)} ms (${(ms / cal).toFixed(1)}× writing its pixels once, ${cal.toFixed(0)} ms)`, ms < cal * 20);
+
+{
+  const cache = {};
+  const set = { exposure: 0.3, contrast: 20, highlights: -30, shadows: 25, temperature: 10, tint: -5, saturation: 15 };
+  const bigImg = { width: 1920, height: 1080, data: new Float32Array(1920 * 1080 * 3).fill(0.2) };
+  developImg(bigImg, set, { cache });
+  const t1 = performance.now();
+  for (let v = 1; v <= 5; v++) developImg(bigImg, { ...set, vignette: -10 * v }, { cache });
+  const later = (performance.now() - t1) / 5;
+  check(`moving a later slider (vignette) redoes only the last step: ${later.toFixed(0)} ms vs ${ms.toFixed(0)}`, later < ms * 0.4);
+}
 
 console.log(fails ? `\n${fails} of ${count} failed.` : `\nAll ${count} passed.`);
 process.exit(fails ? 1 : 0);

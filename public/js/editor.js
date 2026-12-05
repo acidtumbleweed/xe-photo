@@ -1,21 +1,27 @@
 // The editor: the photo on a canvas, developed live as the settings change; edits saved as settings (never the file).
 // A JPEG is worked on as the browser decodes it; a RAW file from its sensor data (GET /raw: half size for the view,
-// full size for 100% and the export), with the headroom a JPEG doesn't have.
-// Before, Reset, 100% (Z), Export, white balance (As shot / Auto / Pick), the focus point, looks, ← → between photos.
+// full size when zoomed past 50% and for the export), with the headroom a JPEG doesn't have.
+//
+// Developing happens in a worker (develop-worker.js), one picture at a time, always with the latest settings, so the
+// window never waits. The view: Fit, or a zoom level (device pixels per photo pixel) around a centre; the wheel zooms
+// around the pointer, a drag moves the photo, and until the new pixels arrive the old ones are moved and scaled.
 import { api, toast, desktop } from './ui.js';
 import {
-  DEFAULTS, APERTURES, LOOKS, RAW_BASELINE, clean, developImg, fromImageData, parsePPM, cropU16, shrinkImg,
-  reach, headroomOf, neutralFrom, autoWhite, drawHistogram, drawFitted,
+  DEFAULTS, APERTURES, TEMPLATES, HIDDEN, RAW_BASELINE, clean, resolve, developImg, fromImageData, parsePPM,
+  cropU16, shrinkImg, reach, headroomOf, neutralFrom, autoWhite, drawHistogram, drawFitted,
 } from './develop.js';
 
 const root = document.querySelector('.editor');
 const stage = document.querySelector('.stage');
 const canvas = document.querySelector('canvas.picture');
+// The whole photo as last developed at Fit, behind the sharp part when zoomed: no empty edges while new pixels come.
+const backdrop = document.querySelector('canvas.backdrop');
 const histCanvas = document.querySelector('canvas.histogram');
 const loading = document.querySelector('.loading');
 const hint = document.querySelector('.stage-hint');
 const focusMark = document.querySelector('.focus-mark');
 const saveState = document.querySelector('.save-state');
+const zoomSelect = document.querySelector('[data-zoom-level]');
 const path = root.dataset.path;
 const flag = (v) => v === '1' || v === 'true';
 const editable = flag(root.dataset.editable);
@@ -23,28 +29,66 @@ const rawUrl = root.dataset.rawData || '';           // set for a RAW file we ca
 const fromRaw = rawUrl !== '';
 const baseline = fromRaw ? RAW_BASELINE : 0;
 const shotAperture = Number(root.dataset.aperture) || 0;
-const sliders = [...document.querySelectorAll('.slider input[type=range]')];
+const sliders = [...document.querySelectorAll('.slider input[type=range]:not([data-template-amount])')];
+const ZOOMS = [0.25, 0.5, 1, 2, 4];
+const MAX_ZOOM = 8;
 
 let settings = clean(JSON.parse(root.dataset.settings || '{}'));
+let ownTemplates = (() => { try { return JSON.parse(root.dataset.templates || '[]'); } catch { return []; } })();
 let showOriginal = false;
 
-// The photo: { full: () => Promise<source>, width, height } where a source is an <img> (JPEG) or a 16-bit PPM (RAW).
-let photo = null;
-let preview = null;       // Img at the view's size
-let dragImg = null;       // a smaller one, drawn while a slider is moving
-const previewCache = {};
-const dragCache = {};
+let photo = null;         // { width, height, fitted(side), region(x, y, w, h, scale) }
+let preview = null;       // Img at the Fit size
+let dragImg = null;       // a smaller one, drawn while a slider is moving at Fit
 let dragging = false;     // a slider being dragged
-let zoom = null;          // { cx, cy } in the photo's pixels, at 100%
+let view = { fit: true, level: 1, cx: 0, cy: 0 };   // level = device pixels per photo pixel
+let drawn = null;         // what the canvas shows: { x0, y0, w, h } of the photo, at `level`
 
 if (!editable) {
-  document.querySelectorAll('.panel fieldset').forEach((f) => { f.disabled = true; });
-  document.querySelectorAll('[data-export], [data-reset-all], [data-before], [data-zoom]').forEach((b) => { b.disabled = true; });
+  document.querySelector('.panel').classList.add('locked');
+  document.querySelectorAll('[data-export], [data-reset-all], [data-before], .zoom-control button, .zoom-control select').forEach((b) => { b.disabled = true; });
 }
 
-const devOpts = (img, extra = {}) => ({
-  fullW: photo.width, fullH: photo.height, scale: img.width / photo.width, shotAperture, baseline, ...extra,
-});
+const dpr = () => window.devicePixelRatio || 1;
+
+// region developing (in a worker; on this thread if workers can't start)
+
+const worker = (() => {
+  let w = null;
+  try { w = new Worker(new URL('./develop-worker.js', import.meta.url), { type: 'module' }); } catch { w = null; }
+  const waiting = new Map();
+  let next = 1;
+  const local = new Map();
+  if (w) {
+    w.onmessage = ({ data }) => {
+      const p = waiting.get(data.id);
+      waiting.delete(data.id);
+      if (p) data.error ? p.reject(new Error(data.error)) : p.resolve(data);
+    };
+    w.onerror = () => { for (const p of waiting.values()) p.reject(new Error('The developer stopped.')); waiting.clear(); };
+  }
+  return {
+    set(key, img) {
+      if (w) w.postMessage({ op: 'set', key, img: { width: img.width, height: img.height, data: img.data } });
+      else local.set(key, { img, cache: {} });
+    },
+    develop(key, s, opts, histogram) {
+      if (!w) {
+        const p = local.get(key);
+        const hist = histogram ? [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)] : null;
+        const bytes = developImg(p.img, s, { ...opts, histogram: hist, cache: p.cache });
+        return Promise.resolve({ bytes, histogram: hist, width: p.img.width, height: p.img.height });
+      }
+      const id = next++;
+      return new Promise((resolve, reject) => {
+        waiting.set(id, { resolve, reject });
+        w.postMessage({ op: 'develop', id, key, settings: s, opts, histogram });
+      });
+    },
+  };
+})();
+
+// endregion
 
 // region loading
 
@@ -69,18 +113,20 @@ async function openJpeg() {
     throw new Error('This photo couldn\'t be opened.');
   }
   return {
-    width: img.naturalWidth, height: img.naturalHeight, picture: img,
+    width: img.naturalWidth, height: img.naturalHeight,
     fitted: (side) => {
       const c = drawFitted(img, side);
       return fromImageData(c.getContext('2d').getImageData(0, 0, c.width, c.height));
     },
-    // A part of the full-size picture as an Img.
-    region: async (x, y, w, h) => {
+    // A part of the photo (in its pixels) as an Img, `scale` of its size.
+    region: async (x, y, w, h, scale = 1) => {
       const c = document.createElement('canvas');
-      c.width = w; c.height = h;
+      c.width = Math.max(1, Math.round(w * scale));
+      c.height = Math.max(1, Math.round(h * scale));
       const ctx = c.getContext('2d');
-      ctx.drawImage(img, -x, -y);
-      return fromImageData(ctx.getImageData(0, 0, w, h));
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, x, y, w, h, 0, 0, c.width, c.height);
+      return fromImageData(ctx.getImageData(0, 0, c.width, c.height));
     },
   };
 }
@@ -95,16 +141,18 @@ async function openRaw() {
   loading.textContent = 'Developing the RAW file…';
   const half = await fetchPPM('half');
   let full = null;
-  const getFull = async () => {
-    if (!full) {
+  let loadingFull = null;
+  const getFull = () => {
+    loadingFull ??= (async () => {
       hint.textContent = 'Loading the full-size RAW…';
       hint.hidden = false;
       try { full = await fetchPPM('full'); } finally { hint.hidden = true; }
       // Twice the half-size decode is the size to a pixel or two: from now on, the real one.
       p.width = full.width;
       p.height = full.height;
-    }
-    return full;
+      return full;
+    })();
+    return loadingFull;
   };
   const p = {
     width: half.width * 2, height: half.height * 2,
@@ -112,11 +160,18 @@ async function openRaw() {
       const k = Math.max(1, Math.floor(Math.max(half.width, half.height) / side));
       return shrinkImg(cropU16(half, 0, 0, half.width, half.height, k), side);
     },
-    region: async (x, y, w, h) => {
-      const f = await getFull();
-      // The full decode may differ from twice the half by a pixel or two: stay inside it.
-      const cx = Math.min(x, f.width - w), cy = Math.min(y, f.height - h);
-      return cropU16(f, Math.max(0, cx), Math.max(0, cy), Math.min(w, f.width), Math.min(h, f.height));
+    region: async (x, y, w, h, scale = 1) => {
+      // Up to 50% the half-size decode has every pixel needed; past it, the full one.
+      const fromHalf = scale <= 0.5 && !full;
+      const src = fromHalf ? half : await getFull();
+      const f = fromHalf ? 0.5 : 1;
+      const sx = Math.max(0, Math.min(Math.round(x * f), src.width - 1));
+      const sy = Math.max(0, Math.min(Math.round(y * f), src.height - 1));
+      const sw = Math.max(1, Math.min(Math.round(w * f), src.width - sx));
+      const sh = Math.max(1, Math.min(Math.round(h * f), src.height - sy));
+      const k = Math.max(1, Math.floor(f / scale));
+      const part = cropU16(src, sx, sy, sw, sh, k);
+      return shrinkImg(part, Math.max(1, Math.round(Math.max(w, h) * scale)));
     },
   };
   return p;
@@ -124,125 +179,228 @@ async function openRaw() {
 
 // endregion
 
-// region showing it
+// region the view
+
+function fitLevel() { return preview ? preview.width / photo.width : 1; }
 
 function fitPreview() {
   if (!photo) return;
-  const dpr = window.devicePixelRatio || 1;
   const box = stage.getBoundingClientRect();
-  // At most the stage's size in device pixels (sharp), and never more than 2560 (fast sliders).
-  const scale = Math.min(1, (box.width - 32) * dpr / photo.width, (box.height - 32) * dpr / photo.height);
-  const side = Math.min(2560, Math.max(64, Math.round(Math.max(photo.width, photo.height) * scale)));
+  // At most the stage's size in device pixels (sharp), and never more than 2200 (quick to develop).
+  const scale = Math.min(1, (box.width - 32) * dpr() / photo.width, (box.height - 32) * dpr() / photo.height);
+  const side = Math.min(2200, Math.max(64, Math.round(Math.max(photo.width, photo.height) * scale)));
   preview = photo.fitted(side);
-  dragImg = shrinkImg(preview, Math.min(1100, side));
-  for (const c of [previewCache, dragCache]) for (const k of Object.keys(c)) delete c[k];
+  dragImg = shrinkImg(preview, Math.min(900, side));
+  worker.set('fit', preview);
+  worker.set('drag', dragImg);
+  regionKey = '';
+  if (view.fit) setView({ fit: true });
+  else render();
+}
+
+/** Changes the view; the current pixels are moved and scaled to match at once, the new ones follow. */
+function setView(v) {
+  if (!photo || !preview) return;
+  const fit = fitLevel();
+  let level = v.fit ? fit : Math.min(MAX_ZOOM, Math.max(fit, v.level ?? view.level));
+  const isFit = v.fit || level <= fit * 1.001;
+  if (isFit) level = fit;
+  view = { fit: isFit, level, cx: v.cx ?? view.cx, cy: v.cy ?? view.cy };
+  clampView();
+  stage.classList.toggle('zoomed', !isFit);
+  stage.classList.toggle('pixels', level >= 2);
+  showZoom();
+  placeDrawn();
   render();
 }
 
-let frame = 0;
-let zoomBusy = false;
-function render() {
-  if (!preview || frame) return;
-  frame = requestAnimationFrame(() => {
-    frame = 0;
-    if (zoom) { renderZoom(); return; }
-    const dpr = window.devicePixelRatio || 1;
-    const img = dragging && dragImg !== preview ? dragImg : preview;
-    const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
-    const bytes = developImg(img, showOriginal ? DEFAULTS : settings,
-      devOpts(img, { histogram: hist, cache: img === preview ? previewCache : dragCache }));
-    canvas.width = img.width;
-    canvas.height = img.height;
-    canvas.getContext('2d').putImageData(new ImageData(bytes, img.width, img.height), 0, 0);
-    // Shown at the preview's size whichever was drawn (the small one is stretched while dragging).
-    canvas.style.width = preview.width / dpr + 'px';
-    canvas.style.height = preview.height / dpr + 'px';
-    canvas.style.transform = '';
-    drawHistogram(histCanvas, hist);
-    placeFocusMark();
-  });
+/** The photo's part the view shows: { x0, y0, w, h } in its pixels. */
+function viewRect() {
+  const box = stage.getBoundingClientRect();
+  const w = Math.min(photo.width, box.width * dpr() / view.level);
+  const h = Math.min(photo.height, box.height * dpr() / view.level);
+  return { x0: view.cx - w / 2, y0: view.cy - h / 2, w, h };
 }
 
-/** 100%: one of the photo's pixels per screen pixel, around zoom.cx/cy; the parts outside the view feed the blurs. */
-async function renderZoom() {
-  if (zoomBusy) { zoomBusy = 'again'; return; }
-  zoomBusy = true;
-  try {
-    const dpr = window.devicePixelRatio || 1;
-    const box = stage.getBoundingClientRect();
-    const vw = Math.min(photo.width, Math.round(box.width * dpr));
-    const vh = Math.min(photo.height, Math.round(box.height * dpr));
-    zoom.cx = Math.min(photo.width - vw / 2, Math.max(vw / 2, zoom.cx));
-    zoom.cy = Math.min(photo.height - vh / 2, Math.max(vh / 2, zoom.cy));
-    const x0 = Math.round(zoom.cx - vw / 2), y0 = Math.round(zoom.cy - vh / 2);
-    const s = showOriginal ? DEFAULTS : settings;
-    const m = reach(s, photo.width, photo.height, shotAperture);
-    const rx = Math.max(0, x0 - m), ry = Math.max(0, y0 - m);
-    const rw = Math.min(photo.width, x0 + vw + m) - rx, rh = Math.min(photo.height, y0 + vh + m) - ry;
-    const img = await photo.region(rx, ry, rw, rh);
-    const bytes = developImg(img, s, devOpts(img, {
-      scale: 1, offX: rx, offY: ry, headroom: s.highlights < 0 ? headroomOf(preview, s, baseline) : undefined,
-    }));
-    const out = new ImageData(vw, vh);
-    for (let y = 0; y < vh; y++) {
-      const from = ((y + y0 - ry) * img.width + (x0 - rx)) * 4;
-      out.data.set(bytes.subarray(from, from + vw * 4), y * vw * 4);
-    }
-    if (!zoom) return;
-    canvas.width = vw;
-    canvas.height = vh;
-    canvas.getContext('2d').putImageData(out, 0, 0);
-    canvas.style.width = vw / dpr + 'px';
-    canvas.style.height = vh / dpr + 'px';
-    canvas.style.transform = '';
-    zoom.x0 = x0; zoom.y0 = y0;
-  } catch (err) {
-    toast(err.message, 'error');
-    setZoom(null);
-  } finally {
-    const again = zoomBusy === 'again';
-    zoomBusy = false;
-    if (again) render();
-  }
+function clampView() {
+  if (view.fit) { view.cx = photo.width / 2; view.cy = photo.height / 2; return; }
+  const r = viewRect();
+  view.cx = Math.min(photo.width - r.w / 2, Math.max(r.w / 2, view.cx));
+  view.cy = Math.min(photo.height - r.h / 2, Math.max(r.h / 2, view.cy));
 }
 
-function setZoom(at) {
-  zoom = at;
-  stage.classList.toggle('zoomed', !!zoom);
-  document.querySelector('[data-zoom]').classList.toggle('active', !!zoom);
-  focusMark.hidden = true;
-  render();
+/** Where a photo point is on the stage (CSS pixels from the stage's top-left), for the current view. */
+function toStage(px, py) {
+  const box = stage.getBoundingClientRect();
+  return [box.width / 2 + (px - view.cx) * view.level / dpr(), box.height / 2 + (py - view.cy) * view.level / dpr()];
+}
+/** The photo point under a pointer event. */
+function toPhoto(e) {
+  const box = stage.getBoundingClientRect();
+  return [view.cx + (e.clientX - box.left - box.width / 2) * dpr() / view.level,
+    view.cy + (e.clientY - box.top - box.height / 2) * dpr() / view.level];
 }
 
-/** Where on the photo (0..1 across and down) a pointer event is. */
-function frameAt(e) {
-  const r = canvas.getBoundingClientRect();
-  const px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
-  if (zoom && zoom.x0 !== undefined) {
-    return { fx: (zoom.x0 + px * canvas.width) / photo.width, fy: (zoom.y0 + py * canvas.height) / photo.height };
-  }
-  return { fx: px, fy: py };
+/** Positions the canvas (whatever it last drew) where the current view puts that part of the photo. */
+function placeDrawn() {
+  if (!drawn) return;
+  place(backdrop, { x0: 0, y0: 0, w: photo.width, h: photo.height });
+  backdrop.hidden = view.fit;
+  place(canvas, drawn);
+  placeFocusMark();
 }
 
-function placeFocusMark() {
-  const s = settings;
-  focusMark.hidden = zoom || showOriginal || !(APERTURES[Math.round(s.aperture)] > 0);
-  if (focusMark.hidden) return;
-  const r = canvas.getBoundingClientRect(), sr = stage.getBoundingClientRect();
-  // The sharp zone's middle (develop.js lensBlur: r0 + half the ramp, as a fraction of the diagonal).
-  const k = s.focus_size / 100;
-  const d = 2 * (0.03 + k * 0.45 + (0.12 + k * 0.25) / 2) * Math.hypot(r.width, r.height);
-  Object.assign(focusMark.style, {
-    left: r.left - sr.left + s.focus_x * r.width + 'px', top: r.top - sr.top + s.focus_y * r.height + 'px',
-    width: d + 'px', height: d + 'px',
-  });
+function place(el, part) {
+  if (!el.width) return;
+  const [left, top] = toStage(part.x0, part.y0);
+  const cssW = part.w * view.level / dpr(), cssH = part.h * view.level / dpr();
+  el.style.width = el.width / dpr() + 'px';
+  el.style.height = el.height / dpr() + 'px';
+  const sx = cssW / (el.width / dpr()), sy = cssH / (el.height / dpr());
+  el.style.transform = `translate(${left}px, ${top}px) scale(${sx}, ${sy})`;
 }
 
-new ResizeObserver(() => { if (zoom) render(); else fitPreview(); }).observe(stage);
+function showZoom() {
+  const fit = fitLevel();
+  const pct = (l) => Math.round(l * 100) + '%';
+  const opts = [['fit', `Fit (${pct(fit)})`], ...ZOOMS.filter((z) => z > fit * 1.01).map((z) => [String(z), pct(z)])];
+  if (!view.fit && !ZOOMS.includes(view.level)) opts.push([String(view.level), pct(view.level)]);
+  opts.sort((a, b) => (a[0] === 'fit' ? -1 : b[0] === 'fit' ? 1 : Number(a[0]) - Number(b[0])));
+  zoomSelect.innerHTML = '';
+  for (const [value, label] of opts) zoomSelect.add(new Option(label, value));
+  zoomSelect.value = view.fit ? 'fit' : String(view.level);
+}
+
+zoomSelect.addEventListener('change', () => {
+  const v = zoomSelect.value;
+  setView(v === 'fit' ? { fit: true } : { level: Number(v) });
+  zoomSelect.blur();
+});
+
+/** Zooms by `factor` keeping the photo point under (clientX, clientY) where it is (the stage's middle without). */
+function zoomBy(factor, e = null) {
+  if (!preview || !editable) return;
+  const level = Math.min(MAX_ZOOM, Math.max(fitLevel(), view.level * factor));
+  if (!e) { setView({ level, fit: false }); return; }
+  const [px, py] = toPhoto(e);
+  const box = stage.getBoundingClientRect();
+  const ox = (e.clientX - box.left - box.width / 2) * dpr(), oy = (e.clientY - box.top - box.height / 2) * dpr();
+  setView({ level, fit: false, cx: px - ox / level, cy: py - oy / level });
+}
+/** The next level up or down the steps (Fit, 25%, 50%, 100%, 200%, 400%). */
+function zoomStep(dir) {
+  const fit = fitLevel();
+  const steps = [fit, ...ZOOMS.filter((z) => z > fit * 1.01), MAX_ZOOM];
+  const now = view.level;
+  const to = dir > 0 ? steps.find((z) => z > now * 1.01) : [...steps].reverse().find((z) => z < now * 0.99);
+  if (to === undefined) return;
+  setView(to <= fit * 1.001 ? { fit: true } : { level: to, fit: false });
+}
+
+document.querySelector('[data-zoom-in]').addEventListener('click', () => zoomStep(1));
+document.querySelector('[data-zoom-out]').addEventListener('click', () => zoomStep(-1));
+
+stage.addEventListener('wheel', (e) => {
+  if (!preview || !editable) return;
+  e.preventDefault();
+  const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  zoomBy(Math.exp(-dy * 0.0018), e);
+}, { passive: false });
+
+new ResizeObserver(() => { if (photo) fitPreview(); }).observe(stage);
 
 // endregion
 
-// region settings
+// region drawing
+
+let busy = false;
+let again = false;
+let regionKey = '';
+
+function render() {
+  if (!preview) return;
+  if (busy) { again = true; return; }
+  busy = true;
+  again = false;
+  draw().catch((err) => toast(err.message, 'error')).finally(() => {
+    busy = false;
+    if (again) render();
+  });
+}
+
+async function draw() {
+  const s = showOriginal ? DEFAULTS : settings;
+  const base = { fullW: photo.width, fullH: photo.height, shotAperture, baseline };
+  if (view.fit) {
+    const small = dragging && dragImg !== preview;
+    const img = small ? dragImg : preview;
+    const r = await worker.develop(small ? 'drag' : 'fit', s, { ...base, scale: img.width / photo.width }, true);
+    if (!view.fit) return;
+    paint(r, { x0: 0, y0: 0, w: photo.width, h: photo.height });
+    backdrop.width = canvas.width;
+    backdrop.height = canvas.height;
+    backdrop.getContext('2d').drawImage(canvas, 0, 0);
+    drawHistogram(histCanvas, r.histogram);
+    return;
+  }
+  // Zoomed: the part in view (with what the blurs need around it), at the view's scale up to 100%.
+  const v = { ...view };
+  const rect = viewRect();
+  const scale = Math.min(1, v.level);
+  const m = reach(s, photo.width, photo.height, shotAperture);
+  const x0 = Math.max(0, Math.floor(rect.x0)), y0 = Math.max(0, Math.floor(rect.y0));
+  const x1 = Math.min(photo.width, Math.ceil(rect.x0 + rect.w)), y1 = Math.min(photo.height, Math.ceil(rect.y0 + rect.h));
+  const rx = Math.max(0, x0 - m), ry = Math.max(0, y0 - m);
+  const rw = Math.min(photo.width, x1 + m) - rx, rh = Math.min(photo.height, y1 + m) - ry;
+  const key = [rx, ry, rw, rh, scale, photo.width].join(',');
+  let img = null;
+  if (key !== regionKey) {
+    img = await photo.region(rx, ry, rw, rh, scale);
+    worker.set('view', img);
+    regionKey = key;
+    regionSize = [img.width, img.height];
+  }
+  const [iw, ih] = regionSize;
+  const sx = iw / rw;
+  const headroom = s.highlights < 0 ? headroomOf(preview, s, baseline) : undefined;
+  const r = await worker.develop('view', s, { ...base, scale: sx, offX: rx, offY: ry, headroom }, false);
+  if (view.fit) return;
+  // Only the part in view goes on the canvas.
+  const cx = Math.round((x0 - rx) * sx), cy = Math.round((y0 - ry) * sx);
+  const cw = Math.max(1, Math.min(iw - cx, Math.round((x1 - x0) * sx))), ch = Math.max(1, Math.min(ih - cy, Math.round((y1 - y0) * sx)));
+  const out = new ImageData(cw, ch);
+  for (let y = 0; y < ch; y++) {
+    const from = ((y + cy) * iw + cx) * 4;
+    out.data.set(r.bytes.subarray(from, from + cw * 4), y * cw * 4);
+  }
+  paint({ bytes: out.data, width: cw, height: ch }, { x0, y0, w: x1 - x0, h: y1 - y0 });
+}
+let regionSize = [0, 0];
+
+function paint(r, part) {
+  if (canvas.width !== r.width || canvas.height !== r.height) {
+    canvas.width = r.width;
+    canvas.height = r.height;
+  }
+  canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.bytes.buffer, r.bytes.byteOffset, r.width * r.height * 4), r.width, r.height), 0, 0);
+  drawn = part;
+  placeDrawn();
+}
+
+function placeFocusMark() {
+  const s = resolve(settings);
+  focusMark.hidden = !photo || showOriginal || !(APERTURES[Math.round(s.aperture)] > 0);
+  if (focusMark.hidden) return;
+  const [x, y] = toStage(s.focus_x * photo.width, s.focus_y * photo.height);
+  // The sharp zone's middle (develop.js lensBlur: r0 + half the ramp, as a fraction of the diagonal).
+  const k = s.focus_size / 100;
+  const d = 2 * (0.03 + k * 0.45 + (0.12 + k * 0.25) / 2) * Math.hypot(photo.width, photo.height) * view.level / dpr();
+  Object.assign(focusMark.style, { left: x + 'px', top: y + 'px', width: d + 'px', height: d + 'px' });
+}
+
+// endregion
+
+// region settings and the panel
 
 const sign = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
 function format(key, v) {
@@ -255,24 +413,44 @@ function format(key, v) {
       return 'f/' + n + (shotAperture && n >= shotAperture ? ` (shot at f/${shotAperture}: no change)` : '');
     }
     case 'sharpen_radius': return v.toFixed(1) + ' px';
+    case 'toning_hue': return Math.round(v) + '°';
     case 'focus_size': case 'vignette_mid': case 'vignette_feather': return Math.round(v) + '%';
-    case 'sharpen': case 'sharpen_masking': case 'noise': case 'noise_colour': case 'grain': return String(Math.round(v));
+    case 'sharpen': case 'sharpen_masking': case 'noise': case 'noise_colour': case 'grain': case 'toning': return String(Math.round(v));
     default: return sign(v) + Math.abs(Math.round(v));
   }
 }
 
+/** The track's filled part: from the default to the value (so a ±100 slider fills out from its middle). */
+function fill(input, value, def) {
+  const min = Number(input.min), max = Number(input.max);
+  const p = (v) => ((v - min) / (max - min)) * 100 + '%';
+  const [a, b] = value < def ? [value, def] : [def, value];
+  input.style.setProperty('--from', p(a));
+  input.style.setProperty('--to', p(b));
+}
+
+const sections = [...document.querySelectorAll('.section')];
+// The settings each section's ↺ puts back (its sliders and the ones a tool sets).
+const TOOL_KEYS = { Colour: ['wb_r', 'wb_b'], Lens: ['focus_x', 'focus_y'] };
+const sectionKeys = (sec) => [...sec.querySelectorAll('.slider input[name]')].map((i) => i.name).concat(TOOL_KEYS[sec.dataset.section] || []);
+
 function showValues() {
   for (const s of sliders) {
-    s.value = settings[s.name];
-    document.getElementById('o-' + s.name).textContent = format(s.name, settings[s.name]);
-    s.closest('.slider').classList.toggle('changed', settings[s.name] !== Number(s.dataset.default));
+    const v = settings[s.name], def = Number(s.dataset.default);
+    s.value = v;
+    document.getElementById('o-' + s.name).textContent = format(s.name, v);
+    s.closest('.slider').classList.toggle('changed', v !== def);
+    fill(s, v, def);
   }
   const wbShot = settings.wb_r === 1 && settings.wb_b === 1 && !settings.temperature && !settings.tint;
   document.querySelector('[data-wb="shot"]')?.classList.toggle('active', wbShot);
-  for (const b of document.querySelectorAll('[data-look]')) {
-    const look = LOOKS[b.dataset.look];
-    b.classList.toggle('active', Object.keys(look).every((k) => settings[k] === look[k]));
+  for (const sec of sections) {
+    const name = sec.dataset.section;
+    const changed = name === 'Templates' ? !!settings.template
+      : sectionKeys(sec).some((k) => settings[k] !== DEFAULTS[k]);
+    sec.classList.toggle('changed', changed);
   }
+  showTemplate();
 }
 
 function change(values) {
@@ -284,36 +462,142 @@ function change(values) {
 
 for (const s of sliders) {
   s.addEventListener('input', () => change({ [s.name]: Number(s.value) }));
-  // While dragging, the smaller preview keeps up; the full one is drawn on letting go.
+  // While dragging at Fit, the smaller picture keeps up; the full one is drawn on letting go.
   s.addEventListener('pointerdown', () => { dragging = true; });
-  const done = () => { if (dragging) { dragging = false; render(); } };
-  s.addEventListener('pointerup', done);
-  s.addEventListener('change', done);
   // Double-click the slider or its label: back to the default.
   const reset = () => change({ [s.name]: Number(s.dataset.default) });
   s.addEventListener('dblclick', reset);
   s.closest('.slider').querySelector('label').addEventListener('dblclick', reset);
 }
-window.addEventListener('pointerup', () => { if (dragging) { dragging = false; render(); } });
+const stopDragging = () => { if (dragging) { dragging = false; render(); } };
+window.addEventListener('pointerup', stopDragging);
+window.addEventListener('pointercancel', stopDragging);
 
-document.querySelector('[data-reset-all]').addEventListener('click', () => change({ ...DEFAULTS }));
+document.querySelector('[data-reset-all]').addEventListener('click', () => { activeTemplate = null; change({ ...DEFAULTS, template: null }); });
 
-// Looks: like a camera's picture styles; each sets only the settings it names.
-const looks = document.querySelector('[data-looks]');
-for (const name of Object.keys(LOOKS)) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.textContent = name;
-  b.dataset.look = name;
-  b.addEventListener('click', () => change(LOOKS[name]));
-  looks.append(b);
+// Sections: open or shut by a click on the heading, remembered; ↺ puts that section back.
+const OPEN_DEFAULT = { Templates: true, Light: true, Colour: true };
+const openState = (() => { try { return JSON.parse(localStorage.getItem('xp-photo-sections') || '{}'); } catch { return {}; } })();
+for (const sec of sections) {
+  const name = sec.dataset.section;
+  sec.open = openState[name] ?? !!OPEN_DEFAULT[name];
+  sec.addEventListener('toggle', () => {
+    openState[name] = sec.open;
+    try { localStorage.setItem('xp-photo-sections', JSON.stringify(openState)); } catch { /* private window */ }
+  });
+  sec.querySelector('[data-section-reset]')?.addEventListener('click', (e) => {
+    e.preventDefault();   // not a toggle of the section
+    change(Object.fromEntries(sectionKeys(sec).map((k) => [k, DEFAULTS[k]])));
+  });
 }
 
 // Before: hold the button (or \) to see the original.
 const before = document.querySelector('[data-before]');
-const setOriginal = (on) => { showOriginal = on; before.classList.toggle('active', on); render(); };
+const setOriginal = (on) => { showOriginal = on; before.classList.toggle('active', on); render(); placeFocusMark(); };
 before.addEventListener('pointerdown', () => setOriginal(true));
 ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => before.addEventListener(ev, () => { if (showOriginal) setOriginal(false); }));
+
+// endregion
+
+// region templates: a set of settings applied by an amount (0% = the default, 100% = the template's values)
+
+const list = document.querySelector('[data-templates-list]');
+const amountRow = document.querySelector('.template-amount');
+const amount = document.querySelector('[data-template-amount]');
+const deleteButton = document.querySelector('[data-template-delete]');
+const saveForm = document.querySelector('[data-template-save]');
+// The chosen template stays chosen at 0% (the photo's settings drop it, the panel doesn't).
+let activeTemplate = settings.template ? { name: settings.template.name, values: settings.template.values } : null;
+
+function allTemplates() {
+  return [
+    ...Object.entries(TEMPLATES).map(([name, values]) => ({ name, values, builtin: true })),
+    ...ownTemplates.map((t) => ({ ...t, builtin: false })),
+  ];
+}
+
+function drawTemplates() {
+  list.innerHTML = '';
+  for (const t of allTemplates()) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = t.name;
+    b.title = (t.builtin ? '' : 'Your template · ') + Object.keys(t.values).length + ' settings';
+    b.classList.toggle('own', !t.builtin);
+    b.addEventListener('click', () => {
+      const same = activeTemplate && activeTemplate.name === t.name;
+      activeTemplate = { name: t.name, values: t.values };
+      const pct = same ? Number(amount.value) : 100;
+      change({ template: { name: t.name, amount: pct, values: t.values } });
+    });
+    list.append(b);
+  }
+  showTemplate();
+}
+
+function showTemplate() {
+  const name = activeTemplate?.name;
+  for (const b of list.children) b.classList.toggle('active', b.textContent === name);
+  amountRow.hidden = !activeTemplate;
+  const pct = settings.template ? settings.template.amount : 0;
+  amount.value = pct;
+  fill(amount, pct, 0);
+  document.getElementById('o-template-amount').textContent = Math.round(pct) + '%';
+  amountRow.classList.toggle('changed', pct > 0);
+  deleteButton.hidden = !activeTemplate || !ownTemplates.some((t) => t.name === name);
+}
+
+amount.addEventListener('input', () => {
+  if (activeTemplate) change({ template: { ...activeTemplate, amount: Number(amount.value) } });
+});
+amount.addEventListener('pointerdown', () => { dragging = true; });
+amount.addEventListener('dblclick', () => { if (activeTemplate) change({ template: { ...activeTemplate, amount: 100 } }); });
+document.querySelector('[data-template-none]').addEventListener('click', (e) => {
+  e.preventDefault();
+  activeTemplate = null;
+  change({ template: null });
+});
+
+// Save: what the photo looks like now (its settings with the template mixed in), minus white balance and focus.
+document.querySelector('[data-template-save-open]').addEventListener('click', () => {
+  saveForm.hidden = false;
+  saveForm.name.value = activeTemplate && !TEMPLATES[activeTemplate.name] ? activeTemplate.name : '';
+  saveForm.name.focus();
+});
+document.querySelector('[data-template-save-cancel]').addEventListener('click', () => { saveForm.hidden = true; });
+saveForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const now = resolve(settings);
+  const values = Object.fromEntries(Object.keys(DEFAULTS).filter((k) => !HIDDEN.includes(k) && now[k] !== DEFAULTS[k]).map((k) => [k, now[k]]));
+  try {
+    const r = await api('/api/templates', { name: saveForm.name.value, values });
+    ownTemplates = r.templates;
+    saveForm.hidden = true;
+    // The photo now uses it, at 100%, in place of its own settings for those keys.
+    activeTemplate = { name: r.template.name, values: r.template.values };
+    const reset = Object.fromEntries(Object.keys(r.template.values).map((k) => [k, DEFAULTS[k]]));
+    change({ ...reset, template: { ...activeTemplate, amount: 100 } });
+    drawTemplates();
+    toast(`Saved the template “${r.template.name}”.`);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+});
+deleteButton.addEventListener('click', async () => {
+  const t = ownTemplates.find((x) => x.name === activeTemplate?.name);
+  if (!t) return;
+  try {
+    const r = await api('/api/templates/delete', { id: t.id });
+    ownTemplates = r.templates;
+    // Photos keep their own copy of its values: this one too.
+    drawTemplates();
+    toast(`Deleted the template “${t.name}” (photos edited with it keep their look).`);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+});
+
+drawTemplates();
 
 // endregion
 
@@ -350,9 +634,9 @@ document.querySelector('[data-wb="auto"]')?.addEventListener('click', () => {
 document.querySelector('[data-wb="pick"]')?.addEventListener('click', () => pick('wb'));
 document.querySelector('[data-focus]')?.addEventListener('click', () => pick('focus'));
 
-canvas.addEventListener('click', (e) => {
-  if (!picking || !preview || panMoved) return;
-  const { fx, fy } = frameAt(e);
+function pickAt(e) {
+  const [px, py] = toPhoto(e);
+  const fx = px / photo.width, fy = py / photo.height;
   if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
   if (picking === 'wb') {
     const c = sampleAt(fx, fy);
@@ -360,51 +644,49 @@ canvas.addEventListener('click', (e) => {
     if (Math.max(...c) >= 0.98) { toast('That\'s too bright (clipped): pick something a little darker.', 'error'); return; }
     change({ ...neutralFrom(...c), temperature: 0, tint: 0 });
   } else {
-    const values = { focus_x: fx, focus_y: fy };
-    if (!(APERTURES[Math.round(settings.aperture)] > 0)) toast('Now open the Aperture (f/2.8, f/1.4…) to blur what\'s away from it.');
-    change(values);
+    if (!(APERTURES[Math.round(resolve(settings).aperture)] > 0)) toast('Now open the Aperture (f/2.8, f/1.4…) to blur what\'s away from it.');
+    change({ focus_x: fx, focus_y: fy });
   }
   pick(null);
-});
+}
 
 // endregion
 
-// region 100%: double-click or Z; drag to look around
-
-function toggleZoom(e) {
-  if (!preview || !editable) return;
-  if (zoom) { setZoom(null); return; }
-  const at = e && e.clientX !== undefined ? frameAt(e) : { fx: 0.5, fy: 0.5 };
-  setZoom({ cx: at.fx * photo.width, cy: at.fy * photo.height });
-}
-
-document.querySelector('[data-zoom]').addEventListener('click', () => toggleZoom());
-canvas.addEventListener('dblclick', (e) => { if (!picking) toggleZoom(e); });
+// region the mouse on the photo: drag to move it around (zoomed), click to pick, double-click for Fit ↔ 100%
 
 let pan = null;
-let panMoved = false;
-canvas.addEventListener('pointerdown', (e) => {
-  panMoved = false;
-  if (!zoom || picking || e.button !== 0) return;
-  pan = { x: e.clientX, y: e.clientY, cx: zoom.cx, cy: zoom.cy };
-  canvas.setPointerCapture(e.pointerId);
-  stage.classList.add('dragging');
+stage.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !preview || e.target.closest('.nav-arrow')) return;
+  pan = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false, id: e.pointerId };
 });
-canvas.addEventListener('pointermove', (e) => {
-  if (!pan) return;
+stage.addEventListener('pointermove', (e) => {
+  if (!pan || view.fit) return;
   const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
-  if (Math.abs(dx) + Math.abs(dy) > 3) panMoved = true;
-  // Move the drawn picture now; develop the new part on letting go.
-  canvas.style.transform = `translate(${dx}px, ${dy}px)`;
+  if (!pan.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+  if (!pan.moved) { pan.moved = true; stage.setPointerCapture(pan.id); stage.classList.add('dragging'); }
+  view.cx = pan.cx - dx * dpr() / view.level;
+  view.cy = pan.cy - dy * dpr() / view.level;
+  clampView();
+  placeDrawn();
+  render();
 });
-canvas.addEventListener('pointerup', (e) => {
+const endPan = (e) => {
   if (!pan) return;
-  const dpr = window.devicePixelRatio || 1;
-  zoom.cx = pan.cx - (e.clientX - pan.x) * dpr;
-  zoom.cy = pan.cy - (e.clientY - pan.y) * dpr;
+  const wasClick = !pan.moved;
   pan = null;
   stage.classList.remove('dragging');
-  if (panMoved) render();
+  if (wasClick && picking && e.type === 'pointerup') pickAt(e);
+};
+stage.addEventListener('pointerup', endPan);
+stage.addEventListener('pointercancel', endPan);
+
+stage.addEventListener('dblclick', (e) => {
+  if (picking || !preview || !editable || e.target.closest('.nav-arrow')) return;
+  if (!view.fit) { setView({ fit: true }); return; }
+  const [px, py] = toPhoto(e);
+  const box = stage.getBoundingClientRect();
+  const ox = (e.clientX - box.left - box.width / 2) * dpr(), oy = (e.clientY - box.top - box.height / 2) * dpr();
+  setView({ level: 1, fit: false, cx: px - ox, cy: py - oy });
 });
 
 // endregion
@@ -456,15 +738,20 @@ document.querySelectorAll('.nav-arrow, .editor-bar a.button').forEach((a) => a.a
 }));
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input:not([type=range]), textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.matches('input:not([type=range]), textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
   const onSlider = e.target.matches('input[type=range]');
-  if (e.key === 'ArrowLeft' && !onSlider && !zoom) go(root.dataset.prev);
-  else if (e.key === 'ArrowRight' && !onSlider && !zoom) go(root.dataset.next);
-  else if (e.key === 'Escape') { if (picking) pick(null); else if (zoom) setZoom(null); else go(root.dataset.back); }
-  else if (e.key === '\\' && !e.repeat && editable) setOriginal(true);
-  else if ((e.key === 'z' || e.key === 'Z') && editable) toggleZoom();
-  else if ((e.key === 'i' || e.key === 'I') && editable) pick('wb');
-  else if ((e.key === 'f' || e.key === 'F') && editable) pick('focus');
+  if (e.key === 'ArrowLeft' && !onSlider && view.fit) go(root.dataset.prev);
+  else if (e.key === 'ArrowRight' && !onSlider && view.fit) go(root.dataset.next);
+  else if (e.key === 'Escape') { if (picking) pick(null); else if (!view.fit) setView({ fit: true }); else go(root.dataset.back); }
+  else if (!editable) return;
+  else if (e.key === '\\' && !e.repeat) setOriginal(true);
+  else if (e.key === 'z' || e.key === 'Z') setView(view.fit ? { level: 1, fit: false } : { fit: true });
+  else if (e.key === '+' || e.key === '=') zoomStep(1);
+  else if (e.key === '-' || e.key === '_') zoomStep(-1);
+  else if (e.key === '0') setView({ fit: true });
+  else if (e.key === '1') setView({ level: 1, fit: false });
+  else if (e.key === 'i' || e.key === 'I') pick('wb');
+  else if (e.key === 'f' || e.key === 'F') pick('focus');
   else return;
   e.preventDefault();
 });
@@ -479,10 +766,11 @@ document.addEventListener('keyup', (e) => { if (e.key === '\\' && showOriginal) 
  * would be several hundred MB), each strip with enough rows around it for the blurs to match across the seams.
  */
 async function developFull(onProgress) {
+  if (fromRaw) await photo.region(0, 0, 1, 1, 1);   // the full-size RAW, for its exact size
   const W = photo.width, H = photo.height;
   const s = settings;
   const m = reach(s, W, H, shotAperture);
-  const headroom = s.highlights < 0 ? headroomOf(preview, s, baseline) : undefined;
+  const headroom = resolve(s).highlights < 0 ? headroomOf(preview, s, baseline) : undefined;
   const out = document.createElement('canvas');
   out.width = W;
   out.height = H;
@@ -491,13 +779,12 @@ async function developFull(onProgress) {
   for (let y = 0; y < H; y += rows) {
     const h = Math.min(rows, H - y);
     const ry = Math.max(0, y - m), rh = Math.min(H, y + h + m) - ry;
-    const img = await photo.region(0, ry, W, rh);
-    const bytes = developImg(img, s, devOpts(img, { scale: 1, offX: 0, offY: ry, headroom }));
-    const from = (y - ry) * img.width * 4;
-    const part = new ImageData(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + from, img.width * h * 4), img.width, h);
-    ctx.putImageData(part, 0, y);
+    const img = await photo.region(0, ry, W, rh, 1);
+    worker.set('export', img);
+    const r = await worker.develop('export', s, { fullW: W, fullH: H, scale: 1, offX: 0, offY: ry, shotAperture, baseline, headroom }, false);
+    const from = (y - ry) * r.width * 4;
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(r.bytes.buffer, r.bytes.byteOffset + from, r.width * h * 4), r.width, h), 0, y);
     onProgress((y + h) / H);
-    await new Promise((ok) => setTimeout(ok, 0));   // let the window breathe
   }
   return out;
 }

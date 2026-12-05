@@ -11,6 +11,17 @@ templates). README.md has the map of the code.
   kind '' | hidden | stops) + `DEFAULTS` in develop.js (a test compares them) + its step + a check in
   tests/develop.test.mjs. Sizes in the photo's pixels (sharpen, noise, grain) scale with `opts.scale`; sizes of the
   frame (clarity, aperture, vignette) are fractions of `fullW/fullH`, with `offX/offY` for a part. Keep it per pixel and table-driven, loops in small functions (the speed check compares a 2 MP preview with writing its pixels once).
+- **Speed**: the editor develops in `develop-worker.js` (pictures sent once under a key: fit, drag (≤900 px, while a
+  slider moves), view (a zoomed part), export; one render in flight, the latest settings win). `developImg` keeps a
+  stage cache in `opts.cache` (base → tone → colour → sharpen, each keyed by the settings it reads), so a new
+  setting must go into the key of the stage that reads it (a test checks the cache gives the same pixels).
+- **Templates**: `settings.template = {name, amount 0–100, values}` (a copy: the photo never follows later changes);
+  `resolve()` in develop.js mixes it in (default + (value − default) × amount, then the photo's own sliders add);
+  built-ins = `TEMPLATES` in develop.js, the person's own = `Templates` (setting `templates`). Hidden settings (white
+  balance, focus point) are never in a template.
+- **View** (editor.js): `{fit, level (device px per photo px), cx, cy}`; the old pixels are moved at once with a CSS
+  transform (`place()`), the backdrop canvas keeps the last Fit render behind a zoomed part, then the part is
+  developed (RAW: from the half decode at ≤ 50%, else the full one).
 - **Paths from requests** go through `Sources::Inside()` (realpath under a card, the library or an added folder);
   `photo_at()` in public/index.php 404s anything else. Exports must be new .jpg files, never the original.
 - Cards = mounts with DCIM under `Sources::DefaultMediaRoots()` (env `XEPHOTO_MEDIA_ROOTS` overrides, for tests);

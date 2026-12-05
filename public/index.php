@@ -8,7 +8,7 @@
  *   GET  /thumb, /image    a photo's thumbnail, and the picture the editor works on
  *   GET  /raw              a RAW file decoded (?size=half|full): linear 16-bit PPM for the editor's pipeline
  *   GET  /api/sources      the cards in now (the window asks every few seconds)
- *   POST /api/…            edits, import, export, eject, folders, the library's place
+ *   POST /api/…            edits, templates, import, export, eject, folders, the library's place
  *
  * It runs the same in phpxe-desktop and in a browser (php -S 127.0.0.1:8000 -t public): desktop-only parts check
  * Desktop::IsDesktop(). Every path it's given must be a photo inside a source (Sources::Inside), nothing else.
@@ -26,6 +26,7 @@ use XePhoto\Previews;
 use XePhoto\Raw;
 use XePhoto\Sources;
 use XePhoto\Store;
+use XePhoto\Templates;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -40,6 +41,7 @@ $library = getenv('XEPHOTO_LIBRARY') ?: rtrim((string)getenv('HOME'), '/') . '/P
 $sources = new Sources($store, Sources::DefaultMediaRoots(), $library);
 $previews = new Previews($cacheDir);
 $raw = new Raw($cacheDir);
+$templates = new Templates($store);
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
@@ -139,6 +141,19 @@ try
             json_out(['error' => Raw::INSTALL_HINT], 400);
         $store->SaveEdits($photo['key'], $photo['path'], is_array($b['settings'] ?? null) ? $b['settings'] : null);
         json_out(['ok' => true, 'settings' => $store->Edits($photo['key'])]);
+    }
+
+    if ($method === 'POST' && $path === '/api/templates')
+    {
+        $b = body();
+        $t = $templates->Save((string)($b['name'] ?? ''), is_array($b['values'] ?? null) ? $b['values'] : []);
+        json_out(['ok' => true, 'template' => $t, 'templates' => $templates->All()]);
+    }
+
+    if ($method === 'POST' && $path === '/api/templates/delete')
+    {
+        $templates->Delete((string)(body()['id'] ?? ''));
+        json_out(['ok' => true, 'templates' => $templates->All()]);
     }
 
     if ($method === 'POST' && $path === '/api/import')
@@ -318,6 +333,7 @@ if ($method === 'GET' && $path === '/edit')
         ->Set('sourceName', $source['name'])
         ->Set('groups', Develop::Groups($settings))
         ->Set('settings', json_encode(Develop::Clean($settings)))
+        ->Set('templates', json_encode($templates->All()))
         ->Set('info', array_map(fn($k, $v) => ['label' => $k, 'value' => $v], array_keys($info), $info))
         ->Execute();
     exit;

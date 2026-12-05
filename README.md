@@ -57,9 +57,10 @@ offers to add it to their applications menu.
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-`bin/release.sh` is the build step (`RUNTIME=<a stored runtime>` to skip the download). While phpxe-desktop is a
-private repository the workflow needs a repository secret `PHPXE_DESKTOP_TOKEN` (a fine-grained token with read access
-to its contents); people can only download releases of a repository they can see.
+`bin/release.sh` is the build step (`RUNTIME=<a stored runtime>` to skip the download). The code is protected as
+`build.protect` in phpxe-desktop.json says. With a repository secret `PHPXE_SIGNING_KEY` (the hex in
+`~/.config/phpxe-desktop/signing.key`, made with `phpxe-desktop key new`) each file also gets a `.sig`, which
+xe-market checks against the public key in its listing.
 
 ## Tests
 

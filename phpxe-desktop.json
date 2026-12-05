@@ -1,0 +1,36 @@
+{
+    "id": "com.acidtumbleweed.xephoto",
+    "name": "xe-photo",
+    "version": "0.1.0",
+    "description": "See what's on your memory card and edit your photos.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "start": "/",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["pdo_sqlite", "gd", "exif"],
+        "ini": { "memory_limit": "1024M", "post_max_size": "512M", "upload_max_filesize": "512M", "max_execution_time": "300" },
+        "workers": 4
+    },
+    "window": {
+        "width": 1400,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "icon": "icon.png",
+        "background": "#1c1d20"
+    },
+    "build": {
+        "mode": "bundled",
+        "before": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"],
+        "exclude": ["*.md", "tests/", "pages/", "composer.lock", "storage/"]
+    },
+    "dev": {
+        "watch": ["pages", "components", "src", "public"],
+        "run": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"]
+    },
+    "install": {
+        "prompt": true,
+        "categories": ["Graphics", "Photography"]
+    }
+}

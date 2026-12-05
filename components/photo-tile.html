@@ -1,0 +1,13 @@
+<a class="tile" href="{photo[url]}" title="{photo[title]}" data-key="{photo[key]}" data-path="{photo[path]}"
+   data-settings="{photo[settings]}" class:raw="{photo[raw]}" class:edited="{photo[edited]}" class:imported="{photo[imported]}">
+    <span class="tile-picture"><img src="{photo[thumb]}" alt="" loading="lazy" decoding="async"></span>
+    <span class="tile-caption">
+        <span class="tile-name">{photo[name]}</span>
+        <span class="tile-badges">
+            <if cond="{photo[raw]}"><span class="badge">RAW</span></if>
+            <if cond="{photo[edited]}"><span class="badge badge-edited" title="Edited">✎</span></if>
+            <if cond="{photo[imported]}"><span class="badge badge-imported" title="In your library">✓</span></if>
+            <span class="tile-time">{photo[time]}</span>
+        </span>
+    </span>
+</a>

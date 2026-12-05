@@ -1,0 +1,41 @@
+<layout title="{photo[name]} · xe-photo" script="editor" page="editor-page">
+<div class="editor" data-path="{photo[path]}" data-image="{photo[image]}" data-settings="{settings}"
+     data-raw="{photo[raw]}" data-export-name="{photo[exportName]}" data-export-dir="{photo[exportDir]}"
+     data-prev="{prev}" data-next="{next}" data-back="{back}">
+    <header class="toolbar editor-bar">
+        <a class="button" href="{back}" title="Back to {sourceName} (Esc)">← {sourceName}</a>
+        <div class="toolbar-title">
+            <h2>{photo[name]}</h2>
+            <span class="muted">{position}</span>
+        </div>
+        <span class="save-state muted" aria-live="polite"></span>
+        <button type="button" data-before title="Hold to see the original (\)">Before</button>
+        <button type="button" data-reset-all title="Every slider back to 0">Reset</button>
+        <button type="button" class="primary" data-export>Export…</button>
+    </header>
+
+    <div class="stage">
+        <if cond="{prev}"><a class="nav-arrow prev" href="{prev}" title="Previous (←)">‹</a></if>
+        <canvas class="picture" aria-label="{photo[name]}"></canvas>
+        <div class="loading muted">Loading…</div>
+        <if cond="{next}"><a class="nav-arrow next" href="{next}" title="Next (→)">›</a></if>
+    </div>
+
+    <aside class="panel">
+        <canvas class="histogram" width="256" height="100" aria-label="Histogram"></canvas>
+        <if cond="{photo[raw]}">
+            <p class="note">This is the preview your camera stored inside the RAW file. Editing RAW files comes later: for now, edit the JPEG if your camera saved one too.</p>
+        </if>
+        <foreach collection="{groups}" as="group">
+            <fieldset class="group">
+                <legend>{group[name]}</legend>
+                <foreach collection="{group[sliders]}" as="slider"><slider slider="{slider}" /></foreach>
+            </fieldset>
+        </foreach>
+        <dl class="info">
+            <foreach collection="{info}" as="row"><dt>{row[label]}</dt><dd>{row[value]}</dd></foreach>
+        </dl>
+    </aside>
+</div>
+<div class="toast" role="status" hidden></div>
+</layout>

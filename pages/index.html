@@ -1,0 +1,79 @@
+<layout title="xe-photo · {source[name]}" script="library" page="library-page">
+<div class="app" data-signature="{signature}" data-source="{source[id]}">
+    <nav class="sidebar">
+        <h1 class="brand">xe-photo</h1>
+
+        <h2>Cards</h2>
+        <ul class="sources">
+            <foreach collection="{sidebar[cards]}" as="s"><source-link source="{s}" /></foreach>
+        </ul>
+        <if not cond="{sidebar[cards]}"><p class="hint">Put in a memory card: it shows up here.</p></if>
+
+        <h2>Library</h2>
+        <ul class="sources"><source-link source="{sidebar[library]}" /></ul>
+
+        <h2>Folders</h2>
+        <ul class="sources">
+            <foreach collection="{sidebar[folders]}" as="s"><source-link source="{s}" /></foreach>
+        </ul>
+        <button type="button" class="link-button" data-add-folder>+ Add a folder…</button>
+    </nav>
+
+    <main class="main">
+        <header class="toolbar">
+            <div class="toolbar-title">
+                <h2>{source[name]}</h2>
+                <span class="muted">{source[detail]}</span>
+            </div>
+            <div class="filters" role="group" aria-label="Show">
+                <button type="button" class="pill active" data-filter="all">All <b>{counts[all]}</b></button>
+                <if cond="{counts[edited]}"><button type="button" class="pill" data-filter="edited">Edited <b>{counts[edited]}</b></button></if>
+                <if cond="{counts[raw]}"><button type="button" class="pill" data-filter="raw">RAW <b>{counts[raw]}</b></button></if>
+                <if cond="{source[isCard]}"><if cond="{counts[new]}"><button type="button" class="pill" data-filter="new">Not imported <b>{counts[new]}</b></button></if></if>
+            </div>
+            <label class="zoom" title="Thumbnail size">
+                <span aria-hidden="true">▫</span><input type="range" min="120" max="360" step="10" value="200" data-zoom><span aria-hidden="true">◻</span>
+            </label>
+            <if cond="{source[isCard]}">
+                <if cond="{counts[new]}">
+                    <button type="button" class="primary" data-import>Import {counts[new]} new</button>
+                <else />
+                    <span class="muted done-note">All imported to {libraryShort}</span>
+                </if>
+            </if>
+            <if cond="{source[isLibrary]}"><if cond="{desktop}">
+                <button type="button" data-change-library title="Where imported photos go">Change folder…</button>
+            </if></if>
+        </header>
+
+        <div class="progress" hidden><div class="progress-bar"></div><span class="progress-text"></span><button type="button" class="link-button" data-cancel-import>Stop</button></div>
+
+        <div class="grid-area">
+            <if cond="{source[missing]}">
+                <div class="empty"><p>{source[path]} isn't there.</p><p class="muted">Plug its disk back in, or remove it from the list.</p></div>
+            </if>
+            <foreach collection="{days}" as="day">
+                <section class="day">
+                    <h3>{day[label]}</h3>
+                    <div class="grid">
+                        <foreach collection="{day[photos]}" as="photo"><photo-tile photo="{photo}" /></foreach>
+                    </div>
+                </section>
+            <else />
+                <if not cond="{source[missing]}">
+                    <div class="empty">
+                        <if cond="{source[isLibrary]}">
+                            <p>Your library is empty.</p>
+                            <p class="muted">Put in a memory card and import its photos: they're copied to {libraryShort}.</p>
+                        <else />
+                            <p>No photos here.</p>
+                            <p class="muted">xe-photo shows JPEG, PNG and WebP photos, and camera RAW files.</p>
+                        </if>
+                    </div>
+                </if>
+            </foreach>
+        </div>
+    </main>
+</div>
+<div class="toast" role="status" hidden></div>
+</layout>

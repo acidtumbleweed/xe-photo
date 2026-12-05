@@ -1,0 +1,71 @@
+# xe-photo
+
+A photo editor for your desktop, built on [phpxe-desktop](https://github.com/acidtumbleweed/phpxe-desktop).
+Plug in your camera's memory card: its photos show up, grouped by day. Import them into your library and edit
+them with a handful of sliders. Edits never touch the file: they're saved as settings and applied whenever the
+photo is shown or exported.
+
+This is the foundation. What it does now:
+
+- **Cards**: any mounted disk with a `DCIM` folder (under `/media/$USER`, `/run/media/$USER` or `/media`) is listed
+  as a card as soon as you plug it in, and you can eject it from the sidebar.
+- **Library**: Import copies photos to `~/Pictures/xe-photo/<year>/<year-month-day>/`, keeping the file's time.
+  Photos already there are skipped. You can change the folder, and add other folders to browse.
+- **Browsing**: thumbnails come from the preview the camera stored in the file, so a full card lists quickly.
+  The thumbnails are cached, and EXIF orientation is respected. Filter by RAW or not imported, and change the tile size.
+- **Editing** (JPEG, PNG, WebP): Exposure, Contrast, Highlights, Shadows, Temperature, Tint, Saturation, with a live
+  histogram. Hold **Before** (or `\`) to see the original, and double-click a slider to reset it. ← → move through
+  the photos, and Esc goes back. Edits save themselves.
+- **Export**: a full-size JPEG through the same pipeline as the preview, keeping the camera's EXIF (set upright).
+- **RAW** files (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG…) are listed, imported and shown using their embedded
+  preview. Editing them comes later.
+
+## Run it
+
+```bash
+composer install
+phpxe-desktop run
+```
+
+`phpxe-desktop build` makes the app (see phpxe-desktop's README). You need phpxe-desktop 0.2.1 or newer
+(it has the working file dialogs and notifications).
+
+In a plain browser (no window, no dialogs), during development:
+
+```bash
+vendor/bin/phpxe build pages build --config=phpxe.json --format=php
+php -S 127.0.0.1:8000 -t public
+```
+
+To try it without a card, make a pretend one and point the app at it:
+
+```bash
+php tests/Fixtures.php /tmp/cards
+XEPHOTO_MEDIA_ROOTS=/tmp/cards XEPHOTO_LIBRARY=/tmp/library phpxe-desktop run
+```
+
+## Tests
+
+```bash
+composer test
+```
+
+This runs `php tests/run.php` (cards, listing, previews, EXIF, import, edits) and `node tests/develop.test.mjs`
+(the develop pipeline).
+
+## How it's put together
+
+| Where | What |
+| --- | --- |
+| `public/index.php` | Every route: the pages, `/thumb`, `/image`, and the `/api/…` calls |
+| `pages/`, `components/` | phpxe templates (`index` = a source's photos, `edit` = the editor), built into `build/` |
+| `src/Sources.php` | Cards, the library and added folders; `Inside()` = the only way a path from a request is trusted |
+| `src/Photos.php` | Listing a folder's photos; `Key()` = what edits are stored under |
+| `src/Previews.php` | Thumbnails and RAW previews from the embedded JPEG, cached |
+| `src/Import.php`, `src/Card.php` | Copying into the library; ejecting a card |
+| `src/Exif.php` | Camera details for the panel; carrying EXIF into an export |
+| `src/Store.php`, `src/Develop.php` | SQLite (settings and edits); the sliders and their limits |
+| `public/js/develop.js` | The develop pipeline: preview, export and edited thumbnails all go through it |
+| `public/js/library.js`, `editor.js` | The two pages' behaviour |
+
+Data (`xe-photo.sqlite`) and the cache live in the app's data and cache folders (`storage/` in a browser).

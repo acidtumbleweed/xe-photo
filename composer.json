@@ -1,0 +1,37 @@
+{
+    "name": "acidtumbleweed/xe-photo",
+    "description": "xe-photo: see what's on your memory card and edit your photos. A phpxe-desktop app.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "ext-gd": "*",
+        "ext-pdo_sqlite": "*",
+        "acidtumbleweed/phpxe": "dev-main",
+        "acidtumbleweed/phpxe-desktop": "dev-main"
+    },
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/acidtumbleweed/phpxe"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/acidtumbleweed/phpxe-desktop"
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "XePhoto\\": "src/"
+        }
+    },
+    "scripts": {
+        "build": "phpxe build pages build --config=phpxe.json --format=php",
+        "test": [
+            "php tests/run.php",
+            "node tests/develop.test.mjs"
+        ]
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

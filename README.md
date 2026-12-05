@@ -5,6 +5,16 @@ Plug in your camera's memory card: its photos show up, grouped by day. Import th
 them with a handful of sliders. Edits never touch the file: they're saved as settings and applied whenever the
 photo is shown or exported.
 
+![Editing a RAW photo: the Vivid template, then a little more contrast](docs/screenshots/edit.jpg)
+
+| | |
+|---|---|
+| ![A card's photos, grouped by day](docs/screenshots/card.png) | ![The Nighttime template](docs/screenshots/template.jpg) |
+| ![100%, developed from the full RAW file](docs/screenshots/zoom.jpg) | |
+
+<sub>The photos are NASA's (ISS030-E-122639 and ISS042-E-297200, from the International Space Station), in the public
+domain.</sub>
+
 This is the foundation. What it does now:
 
 - **Cards**: any mounted disk with a `DCIM` folder (under `/media/$USER`, `/run/media/$USER` or `/media`) is listed

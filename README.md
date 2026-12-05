@@ -22,6 +22,8 @@ This is the foundation. What it does now:
 
 ## Run it
 
+Download `xe-photo-linux-x86_64` from the latest release, `chmod +x` it and run it. Or from the source:
+
 ```bash
 composer install
 phpxe-desktop run
@@ -43,6 +45,21 @@ To try it without a card, make a pretend one and point the app at it:
 php tests/Fixtures.php /tmp/cards
 XEPHOTO_MEDIA_ROOTS=/tmp/cards XEPHOTO_LIBRARY=/tmp/library phpxe-desktop run
 ```
+
+## Releases
+
+Push a tag `v<version>` (the same as `"version"` in phpxe-desktop.json) and GitHub Actions
+(.github/workflows/release.yml) builds `xe-photo-linux-x86_64` and `xe-photo-linux-aarch64`, each carrying its own static PHP
+from static-php.dev, and attaches them to a release. People download one, `chmod +x` it and run it; the first run
+offers to add it to their applications menu.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`bin/release.sh` is the build step (`RUNTIME=<a stored runtime>` to skip the download). While phpxe-desktop is a
+private repository the workflow needs a repository secret `PHPXE_DESKTOP_TOKEN` (a fine-grained token with read access
+to its contents); people can only download releases of a repository they can see.
 
 ## Tests
 

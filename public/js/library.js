@@ -39,7 +39,9 @@ function developThumb(img) {
   const ctx = canvas.getContext('2d');
   ctx.drawImage(img, 0, 0);
   const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  ctx.putImageData(develop(data, data, settings), 0, 0);
+  // A thumbnail is a small view of a photo some 6000 pixels across: sizes in the photo's pixels (sharpening, noise,
+  // grain) shrink to match. A RAW file's thumbnail is its camera JPEG: the same settings, without the RAW baseline.
+  ctx.putImageData(develop(data, data, settings, null, { scale: Math.min(1, canvas.width / 6000) }), 0, 0);
   canvas.toBlob((blob) => { if (blob) img.src = URL.createObjectURL(blob); }, 'image/jpeg', 0.9);
 }
 document.querySelectorAll('.tile.edited img').forEach((img) => {

@@ -172,6 +172,30 @@ button.active { background: #3a3d44; border-color: var(--accent); }
 .slider.changed output { color: var(--text); }
 .slider input { width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
 
+.slider.sub { padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
+.slider.sub label { font-size: 12px; color: var(--muted); }
+.slider.sub.changed label { color: var(--text); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 6px; }
+.chips button { padding: 3px 9px; font-size: 12px; border-radius: 12px; }
+
+/* Picking something on the photo: white balance, focus point. */
+.stage.picking .picture { cursor: crosshair; }
+.stage.zoomed .picture { cursor: grab; box-shadow: none; }
+.stage.zoomed.dragging .picture { cursor: grabbing; }
+.stage-hint {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2; pointer-events: none;
+  background: rgba(28, 29, 32, 0.85); border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px; font-size: 12px;
+}
+.focus-mark {
+  position: absolute; z-index: 1; pointer-events: none; transform: translate(-50%, -50%);
+  border: 1.5px solid rgba(255, 255, 255, 0.85); border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+.focus-mark::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px;
+  background: #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
 .info { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 22px 0 0; font-size: 12px; }
 .info dt { color: var(--muted); }
 .info dd { margin: 0; overflow-wrap: anywhere; }

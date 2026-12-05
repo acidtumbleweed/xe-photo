@@ -1,5 +1,8 @@
 // The develop pipeline's behaviour: node tests/develop.test.mjs
-import { develop, isDefault, clean, DEFAULTS } from '../public/js/develop.js';
+import {
+  develop, developImg, isDefault, clean, DEFAULTS, APERTURES, LOOKS, parsePPM, cropU16, shrinkImg, reach, headroomOf,
+  neutralFrom, autoWhite, RAW_BASELINE, blur,
+} from '../public/js/develop.js';
 
 let fails = 0;
 let count = 0;
@@ -68,13 +71,162 @@ check('every slider at both ends together keeps tones in order',
 check('isDefault', isDefault({}) && isDefault(DEFAULTS) && !isDefault({ exposure: 0.05 }));
 check('clean drops unknown keys and bad numbers', JSON.stringify(clean({ exposure: 'x', foo: 1, contrast: 5 })) === JSON.stringify({ ...DEFAULTS, contrast: 5 }));
 
+
+{
+  // A blur keeps a flat picture flat and a ramp's middle where it was, whatever the size (small = kernel, big = boxes).
+  const ramp1 = Float32Array.from({ length: 200 }, (_, i) => (i < 100 ? 0.2 : 0.2 + (i - 100) * 0.001));
+  for (const sigma of [1, 4, 12]) {
+    const b = blur(new Float32Array(200).fill(0.3), 20, 10, sigma);
+    const r = blur(ramp1, 200, 1, sigma);
+    check(`blur σ=${sigma} keeps flat flat and a ramp's middle`, b.every((v) => Math.abs(v - 0.3) < 1e-5) && Math.abs(r[150] - ramp1[150]) < 1e-4, `${b[0]} ${r[150]}`);
+  }
+}
+
+// region the DSLR controls, on linear pictures (Img) as the editor works
+
+const W = 160, H = 120;
+const img = (fn) => {
+  const data = new Float32Array(W * H * 3);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) data.set(fn(x, y), (y * W + x) * 3);
+  return { width: W, height: H, data };
+};
+const flat = (v) => img(() => [v, v, v]);
+const at = (bytes, x, y, c = 0) => bytes[(y * W + x) * 4 + c];
+// A pattern with detail everywhere: stripes 2 px wide.
+const stripes = img((x) => (((x >> 1) & 1) ? [0.4, 0.4, 0.4] : [0.1, 0.1, 0.1]));
+const spread = (bytes, y, x0, x1) => { let mn = 255, mx = 0; for (let x = x0; x < x1; x++) { mn = Math.min(mn, at(bytes, x, y)); mx = Math.max(mx, at(bytes, x, y)); } return mx - mn; };
+const variance = (bytes, x0, y0, n) => {
+  let s = 0, s2 = 0, k = 0;
+  for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) { const v = at(bytes, x, y); s += v; s2 += v * v; k++; }
+  return s2 / k - (s / k) ** 2;
+};
+
+{
+  const v = developImg(flat(0.2), { vignette: -80 });
+  check('vignette −: corners darker, centre as it was', at(v, 0, 0) < at(v, W / 2, H / 2) - 30 && Math.abs(at(v, W / 2, H / 2) - at(developImg(flat(0.2), {}), W / 2, H / 2)) <= 1,
+    `${at(v, 0, 0)} vs ${at(v, W / 2, H / 2)}`);
+  const v2 = developImg(flat(0.2), { vignette: 80 });
+  check('vignette +: corners lighter', at(v2, 0, 0) > at(v2, W / 2, H / 2) + 30);
+  const wide = developImg(flat(0.2), { vignette: -80, vignette_mid: 10 }), narrow = developImg(flat(0.2), { vignette: -80, vignette_mid: 90 });
+  check('vignette midpoint: smaller = reaches further in', at(wide, 40, 30) < at(narrow, 40, 30), `${at(wide, 40, 30)} vs ${at(narrow, 40, 30)}`);
+}
+
+{
+  const plain = developImg(stripes, {}), sharp = developImg(stripes, { sharpen: 120 });
+  check('sharpening adds edge contrast', spread(sharp, 60, 40, 80) > spread(plain, 60, 40, 80) + 10, `${spread(sharp, 60, 40, 80)} vs ${spread(plain, 60, 40, 80)}`);
+  const smooth = img((x, y) => [0.2 + 0.01 * Math.sin(x * 2.1 + y), 0.2, 0.2]);
+  const masked = developImg(smooth, { sharpen: 150, sharpen_masking: 100 }), unmasked = developImg(smooth, { sharpen: 150 });
+  check('masking leaves flat areas alone', variance(masked, 40, 40, 30) <= variance(unmasked, 40, 40, 30), `${variance(masked, 40, 40, 30).toFixed(2)} vs ${variance(unmasked, 40, 40, 30).toFixed(2)}`);
+}
+
+{
+  const s = { aperture: APERTURES.indexOf(1.4), focus_x: 0.5, focus_y: 0.5, focus_size: 0 };
+  const o = { shotAperture: 8 };
+  const sharpCentre = spread(developImg(stripes, s, o), 60, 74, 86), plainCentre = spread(developImg(stripes, {}), 60, 74, 86);
+  const edge = spread(developImg(stripes, s, o), 5, 2, 30), plainEdge = spread(developImg(stripes, {}), 5, 2, 30);
+  check('aperture: the focus point stays sharp', sharpCentre >= plainCentre - 25, `${sharpCentre} vs ${plainCentre}`);
+  check('aperture: away from it is blurred', edge < plainEdge * 0.5, `${edge} vs ${plainEdge}`);
+  check('aperture: no blur when it isn\'t wider than the shot', spread(developImg(stripes, s, { shotAperture: 1.2 }), 5, 2, 30) === plainEdge);
+  const moved = developImg(stripes, { ...s, focus_x: 0.05, focus_y: 0.05 }, o);
+  check('aperture: the focus point moves the sharp part', spread(moved, 5, 2, 30) > edge + 20);
+}
+
+{
+  const noisy = img((x, y) => { const n = ((x * 7919 + y * 104729) % 97) / 97 - 0.5; return [0.25 + n * 0.08, 0.25 + n * 0.08, 0.25 + n * 0.08]; });
+  check('noise reduction smooths', variance(developImg(noisy, { noise: 80 }), 40, 40, 30) < variance(developImg(noisy, {}), 40, 40, 30) * 0.6);
+  const blotchy = img((x, y) => { const n = ((x * 31 + y * 17) % 13) / 13 - 0.5; return [0.25 + n * 0.1, 0.25, 0.25 - n * 0.1]; });
+  const chroma = (bytes) => { let s = 0; for (let y = 40; y < 70; y++) for (let x = 40; x < 70; x++) s += Math.abs(at(bytes, x, y, 0) - at(bytes, x, y, 2)); return s / 900; };
+  check('colour noise takes out colour blotches', chroma(developImg(blotchy, { noise_colour: 100 })) < chroma(developImg(blotchy, {})) * 0.5);
+  check('grain adds texture', variance(developImg(flat(0.2), { grain: 80 }), 40, 40, 30) > 4);
+}
+
+{
+  const soft = img((x) => [x < W / 2 ? 0.15 : 0.25, x < W / 2 ? 0.15 : 0.25, x < W / 2 ? 0.15 : 0.25]);
+  const c1 = developImg(soft, { clarity: 100 }), c0 = developImg(soft, {});
+  check('clarity: more local contrast at an edge', at(c1, W / 2 + 2, 60) - at(c1, W / 2 - 3, 60) > at(c0, W / 2 + 2, 60) - at(c0, W / 2 - 3, 60));
+}
+
+{
+  const b0 = at(developImg(flat(0.18), {}), 10, 10), b1 = at(developImg(flat(0.18), { brightness: 60 }), 10, 10);
+  check('brightness + lifts the midtones', b1 > b0 + 15, `${b0} → ${b1}`);
+  check('brightness keeps white white', at(developImg(flat(1), { brightness: -60 }), 10, 10) === 255);
+  check('whites +: the light end brighter', at(developImg(flat(0.6), { whites: 80 }), 10, 10) > at(developImg(flat(0.6), {}), 10, 10));
+  check('blacks −: the darkest tones darker', at(developImg(flat(0.01), { blacks: -80 }), 10, 10) < at(developImg(flat(0.01), {}), 10, 10));
+  const vib = developImg(img(() => [0.2, 0.15, 0.13]), { vibrance: 80 }), dull = developImg(img(() => [0.2, 0.15, 0.13]), {});
+  check('vibrance: muted colours get more colour', at(vib, 5, 5, 0) - at(vib, 5, 5, 2) > at(dull, 5, 5, 0) - at(dull, 5, 5, 2));
+}
+
+{
+  // White balance: a grey under orange light.
+  const cast = img(() => [0.3, 0.2, 0.1]);
+  const fixed = developImg(cast, neutralFrom(0.3, 0.2, 0.1));
+  check('picking a neutral makes it grey', Math.abs(at(fixed, 5, 5, 0) - at(fixed, 5, 5, 2)) <= 2, `${at(fixed, 5, 5, 0)} ${at(fixed, 5, 5, 1)} ${at(fixed, 5, 5, 2)}`);
+  const auto = autoWhite(cast);
+  check('auto white balance finds the cast', auto.wb_r < 1 && auto.wb_b > 1, JSON.stringify(auto));
+  check('looks only name known settings', Object.values(LOOKS).every((l) => Object.keys(l).every((k) => k in DEFAULTS)));
+}
+
+{
+  // A RAW picture: values past white, brought back by Highlights −.
+  const bright = img((x) => [x * 0.02, x * 0.02, x * 0.02]);   // up to 3.2 (past white)
+  const as = developImg(bright, {}), rec = developImg(bright, { highlights: -100 });
+  const clipped = (b) => { let n = 0; for (let x = 0; x < W; x++) n += at(b, x, 0) >= 254 ? 1 : 0; return n; };
+  check('highlights − brings back what\'s past white (RAW headroom)', clipped(rec) < clipped(as) / 3, `${clipped(as)} → ${clipped(rec)} clipped`);
+  check('…and keeps the tones in order', monotonic(Array.from({ length: W }, (_, x) => at(rec, x, 0))));
+  check('RAW baseline: brighter by RAW_BASELINE stops', at(developImg(flat(0.05), {}, { baseline: RAW_BASELINE }), 5, 5) === at(developImg(flat(0.05), { exposure: RAW_BASELINE }), 5, 5));
+}
+
+{
+  // A 16-bit PPM like the decoder's (big-endian), its crops and shrinking.
+  const w = 4, h = 2, head = `P6\n${w} ${h}\n65535\n`;
+  const buf = new Uint8Array(head.length + w * h * 6);
+  buf.set(new TextEncoder().encode(head));
+  for (let i = 0; i < w * h * 3; i++) { const v = i * 1000; buf[head.length + i * 2] = v >> 8; buf[head.length + i * 2 + 1] = v & 255; }
+  const ppm = parsePPM(buf.buffer);
+  check('parsePPM reads 16-bit big-endian', ppm.width === 4 && ppm.height === 2 && ppm.data[5] === 5000);
+  const c = cropU16(ppm, 1, 0, 2, 2);
+  check('cropU16 takes the part asked, as 0..1', c.width === 2 && Math.abs(c.data[0] - 3000 / 65535) < 1e-6);
+  const half = cropU16(ppm, 0, 0, 4, 2, 2);
+  check('cropU16 shrinks by averaging', half.width === 2 && half.height === 1 && Math.abs(half.data[0] - (0 + 3000 + 12000 + 15000) / 4 / 65535) < 1e-6);
+  check('shrinkImg fits the long side', shrinkImg(stripes, 40).width === 40 && shrinkImg(stripes, 40).height === 30);
+  let bad = false; try { parsePPM(new TextEncoder().encode('P6\n2 2\n255\n').buffer); } catch { bad = true; }
+  check('parsePPM refuses 8-bit or cut-short files', bad);
+}
+
+{
+  // The export works in strips: with reach() rows around each, the seams can't be seen.
+  const scene = img((x, y) => [0.05 + 0.4 * (((x >> 2) + (y >> 3)) & 1), 0.1 + 0.002 * x, 0.3 - 0.001 * y]);
+  const s = { clarity: 60, sharpen: 80, noise: 40, noise_colour: 40, aperture: 8, focus_x: 0.3, vignette: -50, grain: 30, highlights: -40 };
+  const o = { shotAperture: 8 };
+  const whole = developImg(scene, s, o);
+  const m = reach(s, W, H, 8), headroom = headroomOf(scene, s);
+  let worst = 0;
+  for (let y0 = 0; y0 < H; y0 += 40) {
+    const ry = Math.max(0, y0 - m), rh = Math.min(H, y0 + 40 + m) - ry;
+    const part = { width: W, height: rh, data: scene.data.slice(ry * W * 3, (ry + rh) * W * 3) };
+    const bytes = developImg(part, s, { ...o, fullW: W, fullH: H, offY: ry, scale: 1, headroom });
+    for (let y = y0; y < y0 + 40; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++)
+      worst = Math.max(worst, Math.abs(bytes[((y - ry) * W + x) * 4 + c] - whole[(y * W + x) * 4 + c]));
+  }
+  check('an export in strips matches the whole picture', worst <= 2, `differs by up to ${worst}`);
+}
+
+// endregion
+
 // Speed: a 2-megapixel preview.
 const big = { data: new Uint8ClampedArray(1920 * 1080 * 4).map((_, i) => (i * 7) & 255), width: 1920, height: 1080 };
 const out = { data: new Uint8ClampedArray(big.data.length), width: 1920, height: 1080 };
 const t0 = performance.now();
 for (let i = 0; i < 5; i++) develop(big, out, { exposure: 0.3, contrast: 20, highlights: -30, shadows: 25, temperature: 10, tint: -5, saturation: 15 });
 const ms = (performance.now() - t0) / 5;
-check(`a 1920×1080 preview in ${ms.toFixed(0)} ms`, ms < 120);
+// Against this machine's speed: writing 6 M floats (the preview's RGB) once. The float pipeline does ~10 table lookups a
+// pixel, about 12× that; 20× means something got slower (the editor drags at a smaller size anyway).
+const cal = (() => {
+  const t = performance.now();
+  for (let k = 0; k < 5; k++) { const a = new Float32Array(1920 * 1080 * 3); for (let i = 0; i < a.length; i++) a[i] = i * 1.1; globalThis.calSink = a; }
+  return (performance.now() - t) / 5;
+})();
+check(`a 1920×1080 preview in ${ms.toFixed(0)} ms (${(ms / cal).toFixed(1)}× writing its pixels once, ${cal.toFixed(0)} ms)`, ms < cal * 20);
 
 console.log(fails ? `\n${fails} of ${count} failed.` : `\nAll ${count} passed.`);
 process.exit(fails ? 1 : 0);

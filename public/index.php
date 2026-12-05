@@ -6,6 +6,7 @@
  *   GET  /                 the photos of one source (?source=<id>): cards, the library, added folders
  *   GET  /edit             the editor (?source=<id>&p=<path>)
  *   GET  /thumb, /image    a photo's thumbnail, and the picture the editor works on
+ *   GET  /raw              a RAW file decoded (?size=half|full): linear 16-bit PPM for the editor's pipeline
  *   GET  /api/sources      the cards in now (the window asks every few seconds)
  *   POST /api/…            edits, import, export, eject, folders, the library's place
  *
@@ -22,6 +23,7 @@ use XePhoto\Exif;
 use XePhoto\Import;
 use XePhoto\Photos;
 use XePhoto\Previews;
+use XePhoto\Raw;
 use XePhoto\Sources;
 use XePhoto\Store;
 
@@ -37,6 +39,7 @@ $store = new Store($dataDir . '/xe-photo.sqlite');
 $library = getenv('XEPHOTO_LIBRARY') ?: rtrim((string)getenv('HOME'), '/') . '/Pictures/xe-photo';
 $sources = new Sources($store, Sources::DefaultMediaRoots(), $library);
 $previews = new Previews($cacheDir);
+$raw = new Raw($cacheDir);
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
@@ -111,6 +114,16 @@ try
         send_file($photo['path'], $types[$photo['ext']]);
     }
 
+    if ($method === 'GET' && $path === '/raw')
+    {
+        $photo = photo_at($sources, $_GET['p'] ?? null);
+        if (!$photo['raw'])
+            not_found('That isn\'t a RAW file.');
+        // Decoding takes a second or two (more for full size), only the first time.
+        @set_time_limit(Raw::TIMEOUT + 30);
+        send_file($raw->Decoded($photo, ($_GET['size'] ?? 'half') !== 'full'), 'image/x-portable-pixmap');
+    }
+
     // endregion
 
     // region api
@@ -122,8 +135,8 @@ try
     {
         $b = body();
         $photo = photo_at($sources, $b['p'] ?? null);
-        if ($photo['raw'])
-            json_out(['error' => 'RAW files can\'t be edited yet.'], 400);
+        if ($photo['raw'] && Raw::Decoder() === null)
+            json_out(['error' => Raw::INSTALL_HINT], 400);
         $store->SaveEdits($photo['key'], $photo['path'], is_array($b['settings'] ?? null) ? $b['settings'] : null);
         json_out(['ok' => true, 'settings' => $store->Edits($photo['key'])]);
     }
@@ -277,13 +290,23 @@ if ($method === 'GET' && $path === '/edit')
     $neighbour = fn(int $i) => isset($list[$i]) ? link_to('/edit', ['source' => $source['id'], 'p' => $list[$i]]) : '';
     $settings = $store->Edits($photo['key']) ?? [];
     @mkdir($sources->LibraryPath() . '/Exports', 0775, true);
-    $info = ['File' => $photo['name'], 'Size' => Photos::Bytes($photo['size'])] + Exif::Info($photo['path']);
+    $exif = Exif::Info($photo['path']);
+    // RAW files PHP can't read (CR3, RAF…): LibRaw's own reader fills in what's missing.
+    if ($photo['raw'] && count($exif) < 3)
+        $exif += Raw::Identify($photo['path']);
+    $info = ['File' => $photo['name'], 'Size' => Photos::Bytes($photo['size'])] + $exif;
+    $decoder = $photo['raw'] ? Raw::Decoder() : null;
     $loader->Context('edit')
         ->Set('desktop', $desktop)
         ->Set('photo', [
             'name' => $photo['name'],
             'path' => $photo['path'],
             'raw' => $photo['raw'],
+            // A RAW file is edited from its sensor data when there's a decoder; else only its preview is shown.
+            'editable' => !$photo['raw'] || $decoder !== null,
+            'rawHint' => $photo['raw'] && $decoder === null ? Raw::INSTALL_HINT : '',
+            'rawData' => $decoder === null ? '' : link_to('/raw', ['p' => $photo['path'], 'k' => $photo['key']]),
+            'aperture' => preg_match('~^f/([\d.]+)$~', $exif['Aperture'] ?? '', $m) ? (float)$m[1] : 0,
             'image' => link_to('/image', ['p' => $photo['path'], 'k' => $photo['key']]),
             'exportName' => pathinfo($photo['name'], PATHINFO_FILENAME) . '-edit.jpg',
             'exportDir' => $sources->LibraryPath() . '/Exports',

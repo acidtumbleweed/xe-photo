@@ -13,12 +13,24 @@ This is the foundation. What it does now:
   Photos already there are skipped. You can change the folder, and add other folders to browse.
 - **Browsing**: thumbnails come from the preview the camera stored in the file, so a full card lists quickly.
   The thumbnails are cached, and EXIF orientation is respected. Filter by RAW or not imported, and change the tile size.
-- **Editing** (JPEG, PNG, WebP): Exposure, Contrast, Highlights, Shadows, Temperature, Tint, Saturation, with a live
-  histogram. Hold **Before** (or `\`) to see the original, and double-click a slider to reset it. ← → move through
-  the photos, and Esc goes back. Edits save themselves.
+- **Editing** (JPEG, PNG, WebP and RAW), with a live histogram:
+  - **Light**: Exposure (±5 EV), Brightness, Contrast, Highlights, Shadows, Whites, Blacks.
+  - **Colour**: white balance As shot / Auto / **Pick neutral** (`I`, then click something white or grey),
+    Temperature, Tint, Vibrance, Saturation.
+  - **Detail**: Clarity, Sharpening (with Radius and Masking, so skies and skin stay smooth), Noise reduction and
+    Colour noise.
+  - **Lens**: **Aperture**: open it up to f/0.95 and what's away from the focus point (**Set focus point**, `F`)
+    blurs as a wider lens would, from what the photo was shot at (EXIF); In focus sets how much stays sharp.
+    Vignette (darker or lighter corners) with Midpoint and Feather; Grain.
+  - **Looks**, like a camera's picture styles: Standard, Neutral, Vivid, Portrait, Landscape, Monochrome.
+  - **100%** (`Z`, or double-click the photo; drag to look around) shows every pixel, from the full-size file.
+  - Hold **Before** (or `\`) to see the original, and double-click a slider to reset it. ← → move through the
+    photos, and Esc goes back. Edits save themselves.
 - **Export**: a full-size JPEG through the same pipeline as the preview, keeping the camera's EXIF (set upright).
-- **RAW** files (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG…) are listed, imported and shown using their embedded
-  preview. Editing them comes later.
+- **RAW** files (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG…): edited from the sensor's data, with the highlight
+  detail a JPEG throws away (Highlights − brings it back). They're decoded by LibRaw's tools, which you install
+  once: `sudo apt install libraw-bin` (or the classic `dcraw`). Without them a RAW file shows its camera preview.
+  Decoded files are cached (up to 2 GB) so a photo opens quickly the second time.
 
 ## Run it
 
@@ -68,8 +80,8 @@ xe-market checks against the public key in its listing.
 composer test
 ```
 
-This runs `php tests/run.php` (cards, listing, previews, EXIF, import, edits) and `node tests/develop.test.mjs`
-(the develop pipeline).
+This runs `php tests/run.php` (cards, listing, previews, EXIF, import, edits, RAW decoding with a stand-in decoder) and `node tests/develop.test.mjs`
+(the develop pipeline: every control, RAW headroom, and that an export in strips matches the whole).
 
 ## How it's put together
 
@@ -80,10 +92,11 @@ This runs `php tests/run.php` (cards, listing, previews, EXIF, import, edits) an
 | `src/Sources.php` | Cards, the library and added folders; `Inside()` = the only way a path from a request is trusted |
 | `src/Photos.php` | Listing a folder's photos; `Key()` = what edits are stored under |
 | `src/Previews.php` | Thumbnails and RAW previews from the embedded JPEG, cached |
+| `src/Raw.php` | RAW files decoded by LibRaw's `dcraw_emu` (or `dcraw`) to linear 16-bit, cached; camera details for files PHP can't read |
 | `src/Import.php`, `src/Card.php` | Copying into the library; ejecting a card |
 | `src/Exif.php` | Camera details for the panel; carrying EXIF into an export |
 | `src/Store.php`, `src/Develop.php` | SQLite (settings and edits); the sliders and their limits |
-| `public/js/develop.js` | The develop pipeline: preview, export and edited thumbnails all go through it |
+| `public/js/develop.js` | The develop pipeline (linear light in floats): preview, 100%, export (in strips) and edited thumbnails all go through it |
 | `public/js/library.js`, `editor.js` | The two pages' behaviour |
 
 Data (`xe-photo.sqlite`) and the cache live in the app's data and cache folders (`storage/` in a browser).

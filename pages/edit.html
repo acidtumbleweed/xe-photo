@@ -1,6 +1,7 @@
 <layout title="{photo[name]} · xe-photo" script="editor" page="editor-page">
 <div class="editor" data-path="{photo[path]}" data-image="{photo[image]}" data-settings="{settings}"
-     data-raw="{photo[raw]}" data-export-name="{photo[exportName]}" data-export-dir="{photo[exportDir]}"
+     data-raw="{photo[raw]}" data-editable="{photo[editable]}" data-raw-data="{photo[rawData]}"
+     data-aperture="{photo[aperture]}" data-export-name="{photo[exportName]}" data-export-dir="{photo[exportDir]}"
      data-prev="{prev}" data-next="{next}" data-back="{back}">
     <header class="toolbar editor-bar">
         <a class="button" href="{back}" title="Back to {sourceName} (Esc)">← {sourceName}</a>
@@ -9,27 +10,46 @@
             <span class="muted">{position}</span>
         </div>
         <span class="save-state muted" aria-live="polite"></span>
+        <button type="button" data-zoom title="See it at 100% (Z, or double-click the photo)">100%</button>
         <button type="button" data-before title="Hold to see the original (\)">Before</button>
-        <button type="button" data-reset-all title="Every slider back to 0">Reset</button>
+        <button type="button" data-reset-all title="Every setting back to where it started">Reset</button>
         <button type="button" class="primary" data-export>Export…</button>
     </header>
 
     <div class="stage">
         <if cond="{prev}"><a class="nav-arrow prev" href="{prev}" title="Previous (←)">‹</a></if>
         <canvas class="picture" aria-label="{photo[name]}"></canvas>
+        <div class="focus-mark" hidden></div>
+        <div class="stage-hint" hidden></div>
         <div class="loading muted">Loading…</div>
         <if cond="{next}"><a class="nav-arrow next" href="{next}" title="Next (→)">›</a></if>
     </div>
 
     <aside class="panel">
         <canvas class="histogram" width="256" height="100" aria-label="Histogram"></canvas>
-        <if cond="{photo[raw]}">
-            <p class="note">This is the preview your camera stored inside the RAW file. Editing RAW files comes later: for now, edit the JPEG if your camera saved one too.</p>
+        <if cond="{photo[rawHint]}">
+            <p class="note">This is the preview your camera stored inside the RAW file. {photo[rawHint]}</p>
         </if>
+        <fieldset class="group looks">
+            <legend>Look</legend>
+            <div class="chips" data-looks></div>
+        </fieldset>
         <foreach collection="{groups}" as="group">
             <fieldset class="group">
                 <legend>{group[name]}</legend>
+                <if cond="{group[colour]}">
+                    <div class="chips wb" role="group" aria-label="White balance">
+                        <button type="button" data-wb="shot" title="The white balance the camera chose">As shot</button>
+                        <button type="button" data-wb="auto" title="Make the photo's average neutral">Auto</button>
+                        <button type="button" data-wb="pick" title="Then click something that should be white or grey (I)">Pick neutral</button>
+                    </div>
+                </if>
                 <foreach collection="{group[sliders]}" as="slider"><slider slider="{slider}" /></foreach>
+                <if cond="{group[lens]}">
+                    <div class="chips">
+                        <button type="button" data-focus title="Then click what should stay sharp (F)">Set focus point</button>
+                    </div>
+                </if>
             </fieldset>
         </foreach>
         <dl class="info">

@@ -10,6 +10,7 @@ use XePhoto\Exif;
 use XePhoto\Import;
 use XePhoto\Photos;
 use XePhoto\Previews;
+use XePhoto\Raw;
 use XePhoto\Sources;
 use XePhoto\Store;
 use XePhoto\Tests\Fixtures;
@@ -139,7 +140,15 @@ check('edits are saved, clamped, and only known sliders', $saved['exposure'] ===
 check('AllEdits', isset($store->AllEdits()[$photos[0]['key']]));
 $store->SaveEdits($photos[0]['key'], $photos[0]['path'], ['exposure' => 0]);
 check('all-default edits are removed', $store->Edits($photos[0]['key']) === null);
-check('Develop groups: Light then Colour', array_column(Develop::Groups([]), 'name') === ['Light', 'Colour']);
+check('Develop groups: Light, Colour, Detail, Lens', array_column(Develop::Groups([]), 'name') === ['Light', 'Colour', 'Detail', 'Lens']);
+check('hidden settings (white balance, focus point) are no sliders', !in_array('wb_r', array_column(array_merge(...array_column(Develop::Groups([]), 'sliders')), 'key'), true));
+check('Clean keeps 4 decimals for fine settings', Develop::Clean(['wb_r' => 1.23456, 'focus_x' => 2])['wb_r'] === 1.2346 && Develop::Clean(['focus_x' => 2])['focus_x'] === 1.0);
+// The window's pipeline (develop.js) must know the same settings with the same defaults, and the same apertures.
+$js = shell_exec('node --input-type=module -e ' . escapeshellarg("import { DEFAULTS, APERTURES } from '" . __DIR__ . "/../public/js/develop.js'; console.log(JSON.stringify({ DEFAULTS, APERTURES }))"));
+$js = json_decode((string)$js, true);
+$php = array_map(fn($s) => $s[5], Develop::SLIDERS);
+check('develop.js DEFAULTS = Develop::SLIDERS', is_array($js) && array_map('floatval', $js['DEFAULTS']) == array_map('floatval', $php) && array_keys($js['DEFAULTS']) === array_keys($php), json_encode($js['DEFAULTS'] ?? null));
+check('develop.js APERTURES = Develop::APERTURES', is_array($js) && array_map('floatval', $js['APERTURES']) == array_map('floatval', Develop::APERTURES));
 
 $store->Set('folders', []);
 $f = $sources->AddFolder($lib);
@@ -149,6 +158,59 @@ $sources->RemoveFolder($f['id']);
 check('RemoveFolder', $sources->Folders() === []);
 try { $sources->AddFolder('/'); $ok = false; } catch (InvalidArgumentException) { $ok = true; }
 check('a whole disk is refused as a folder', $ok);
+
+// endregion
+
+// region RAW decoding (a fake decoder that takes dcraw's arguments: no LibRaw needed)
+
+$fake = "$tmp/fake-dcraw";
+file_put_contents($fake, <<<'SH'
+#!/bin/sh
+# Records its arguments; "-h" = 2×1, else 4×2; a file named *bad* fails like a decoder does.
+echo "$@" >> "$(dirname "$0")/fake-dcraw.log"
+for last; do :; done
+case "$last" in *bad*) echo "Cannot decode file $last" >&2; exit 1;; esac
+w=4; h=2
+for a; do [ "$a" = "-h" ] && w=2 && h=1; done
+printf 'P6\n%d %d\n65535\n' $w $h
+head -c $((w * h * 6)) /dev/zero | tr '\0' '\100'
+SH);
+chmod($fake, 0755);
+putenv("XEPHOTO_RAW_DECODER=$fake");
+$rawPhoto = ['key' => 'k1', 'name' => 'IMG_1.CR2', 'path' => "$tmp/IMG_1.CR2"];
+file_put_contents($rawPhoto['path'], 'raw');
+$rawCache = new Raw("$tmp/cache");
+check('a decoder named in XEPHOTO_RAW_DECODER is used', Raw::Decoder() === ['kind' => 'dcraw', 'path' => $fake]);
+$half = $rawCache->Decoded($rawPhoto, true);
+check('half size decoded to the cache', Raw::Header((string)file_get_contents($half)) === ['width' => 2, 'height' => 1, 'max' => 65535, 'offset' => 13] && filesize($half) === 13 + 12);
+$full = $rawCache->Decoded($rawPhoto, false);
+check('full size too, in its own file', $full !== $half && Raw::Header((string)file_get_contents($full))['width'] === 4);
+$log = file("$tmp/fake-dcraw.log", FILE_IGNORE_NEW_LINES);
+$rawCache->Decoded($rawPhoto, true);
+check('decoded once (then from the cache)', count(file("$tmp/fake-dcraw.log")) === 2);
+check('linear 16-bit sRGB, camera white balance, to stdout', str_starts_with($log[0], '-w -o 1 -4 -h -c ') && str_starts_with($log[1], '-w -o 1 -4 -c '), $log[0]);
+check('dcraw_emu writes to stdout only ("-Z -": anything else writes next to the photo)',
+    array_slice(Raw::Argv(['kind' => 'dcraw_emu', 'path' => 'x'], '/card/a.CR2', true), -3) === ['-Z', '-', '/card/a.CR2']);
+check('nothing is written next to the photo', glob("$tmp/IMG_1*") === [$rawPhoto['path']]);
+try { $rawCache->Decoded(['key' => 'k2', 'name' => 'bad.CR2', 'path' => "$tmp/bad.CR2"], true); $err = ''; }
+catch (RuntimeException $e) { $err = $e->getMessage(); }
+check('a file it can\'t decode says why', str_contains($err, 'bad.CR2 couldn\'t be decoded: Cannot decode file'), $err);
+check('and leaves no half-written file', glob("$tmp/cache/raw/k2*") === [] && glob("$tmp/cache/raw/*.tmp") === []);
+check('Header refuses what isn\'t a PPM', Raw::Header("P5\n2 2\n255\n") === null && Raw::Header('') === null);
+// The cache stays under its limits: the oldest-used full-size files go first.
+for ($i = 0; $i < Raw::FULL_KEEP + 2; $i++)
+{
+    file_put_contents("$tmp/cache/raw/old$i-full.ppm", 'x');
+    touch("$tmp/cache/raw/old$i-full.ppm", time() - 1000 + $i);
+}
+$rawCache->Prune($full);
+check('Prune keeps FULL_KEEP full-size files, the newest used', count(glob("$tmp/cache/raw/*-full.ppm")) === Raw::FULL_KEEP && is_file($full) && !is_file("$tmp/cache/raw/old0-full.ppm"));
+check('the half-size one stays', is_file($half));
+putenv('XEPHOTO_RAW_DECODER=none');
+check('XEPHOTO_RAW_DECODER=none: no decoder (the editor shows the camera preview and how to install one)', Raw::Decoder() === null);
+try { $rawCache->Decoded(['key' => 'k3'] + $rawPhoto, true); $err = ''; } catch (RuntimeException $e) { $err = $e->getMessage(); }
+check('without a decoder, the install hint', $err === Raw::INSTALL_HINT);
+putenv('XEPHOTO_RAW_DECODER');
 
 // endregion
 

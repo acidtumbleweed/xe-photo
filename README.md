@@ -50,7 +50,7 @@ XEPHOTO_MEDIA_ROOTS=/tmp/cards XEPHOTO_LIBRARY=/tmp/library phpxe-desktop run
 
 Push a tag `v<version>` (the same as `"version"` in phpxe-desktop.json) and GitHub Actions
 (.github/workflows/release.yml) builds `xe-photo-linux-x86_64` and `xe-photo-linux-aarch64`, each carrying its own static PHP
-from static-php.dev, and attaches them to a release. People download one, `chmod +x` it and run it; the first run
+(phpxe-desktop's, from its Static PHP workflow: `phpxe-desktop runtime fetch`), and attaches them to a release. People download one, `chmod +x` it and run it; the first run
 offers to add it to their applications menu.
 
 ```bash

@@ -1,5 +1,5 @@
 <layout title="xe-photo · {source[name]}" script="library" page="library-page">
-<div class="app" data-signature="{signature}" data-source="{source[id]}">
+<div class="app" data-signature="{signature}" data-source="{source[id]}" data-source-kind="{source[kind]}" data-exports="{exportsDir}">
     <nav class="sidebar">
         <h1 class="brand">xe-photo</h1>
 
@@ -34,6 +34,7 @@
             <label class="zoom" title="Thumbnail size">
                 <span aria-hidden="true">▫</span><input type="range" min="120" max="360" step="10" value="200" data-zoom><span aria-hidden="true">◻</span>
             </label>
+            <button type="button" data-batch-open title="Import or export many photos at once, as you say">Batch…</button>
             <if cond="{source[isCard]}">
                 <if cond="{counts[new]}">
                     <button type="button" class="primary" data-import>Import {counts[new]} new</button>
@@ -45,6 +46,46 @@
                 <button type="button" data-change-library title="Where imported photos go">Change folder…</button>
             </if></if>
         </header>
+
+        <section class="batch" data-batch hidden>
+            <form class="batch-ask" data-batch-ask>
+                <input type="text" name="prompt" maxlength="2000" aria-label="What to do"
+                       placeholder="Ask AI, e.g. “Import all these photos as JPEGs, 75% quality, half size”">
+                <button type="submit" data-batch-plan>Plan it</button>
+                <button type="button" class="icon-button" data-batch-close title="Close (Esc)" aria-label="Close">✕</button>
+            </form>
+            <p class="ai-state" data-ai-state hidden></p>
+            <p class="ai-busy muted" data-ai-busy hidden></p>
+            <form class="batch-plan" data-batch-form>
+                <p class="ai-reply" data-batch-reply hidden></p>
+                <div class="batch-fields">
+                    <label>Do <select name="action">
+                        <option value="import">Import into the library</option>
+                        <option value="export">Export copies to a folder</option>
+                    </select></label>
+                    <label>Photos <select name="scope">
+                        <option value="all">All</option>
+                        <option value="new">Not imported yet</option>
+                        <option value="edited">Edited</option>
+                        <option value="raw">RAW files</option>
+                        <option value="jpeg">JPEG, PNG and WebP</option>
+                    </select></label>
+                    <label data-field="format">As <select name="format">
+                        <option value="original">Exact copies</option>
+                        <option value="jpeg">New JPEGs</option>
+                    </select></label>
+                    <label data-field="quality">Quality <input type="number" name="quality" min="1" max="100" value="92">%</label>
+                    <label data-field="scale">Size <input type="number" name="scale" min="1" max="100" value="100">%</label>
+                    <label data-field="edits" class="check"><input type="checkbox" name="apply_edits" checked> With their edits</label>
+                    <label data-field="folder" class="folder">To <input type="text" name="folder" aria-label="Folder">
+                        <button type="button" data-batch-folder>Choose…</button></label>
+                </div>
+                <div class="batch-go">
+                    <button type="submit" class="primary" data-batch-run>Run</button>
+                    <span class="muted" data-batch-note></span>
+                </div>
+            </form>
+        </section>
 
         <div class="progress" hidden><div class="progress-bar"></div><span class="progress-text"></span><button type="button" class="link-button" data-cancel-import>Stop</button></div>
 

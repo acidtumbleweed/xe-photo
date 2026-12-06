@@ -33,6 +33,15 @@ templates). README.md has the map of the code.
   `Prune`). NEVER pass `-Z` anything but `-`: it writes next to the photo, on a card. argv only, no shell. GET /raw
   serves it; the editor adds `RAW_BASELINE` EV (decoders are ~1.5–2 stops under the camera's JPEG). No decoder =
   the camera preview + `INSTALL_HINT`.
+- **AI** = `Ai` (src/Ai.php) through xe-agent's client (lib/XeAgent.php, copied from xe-agent: keep it in step; loaded
+  by composer `files`). Tasks `TASKS` (photo-edit / photo-suggest need vision + schema, photo-batch schema). The agent
+  only answers in `EditSchema`/`PlanSchema` (every field required) and only moves `Settings()` (no hidden ones; a new
+  slider = a `MEANING` line); answers go through `CleanChanges`/`CleanEdit`/`CleanPlan`, and the window applies them
+  like a slider move (editor.js region ai, Undo) or fills the batch plan the person runs (library.js region batch).
+  It never writes files. xe-agent errors → `AiError` (status + a message for the person). Tests use a stand-in agent.
+- **Batch** (library.js): new JPEGs = photo.js `openPhoto` + `developWhole(…, {scale})` + `jpegOf`, then POST
+  /api/import-jpeg (`Import::SaveJpeg`) or /api/export?dir= (`Import::Free` names); exact copies = /api/import. A
+  photo that fails is reported and the rest go on.
 - In phpxe templates a boolean in an attribute prints "1"/"" (so `disabled="{x}"` always disables): set such
   states from JS or with `class:name`.
 - Tests (must stay green): `composer test` (`php tests/run.php` + `node tests/develop.test.mjs`). UI checks: Playwright

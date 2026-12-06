@@ -45,4 +45,47 @@ final class Import
         rename($tmp, $to);
         return ['status' => 'copied', 'to' => $to];
     }
+
+    /**
+     * Imports a developed JPEG of $photo (made in the window: another size, quality or format): into the same date
+     * folder as a copy, as <name>.jpg (-2, -3… beside a different file of that name), with the photo's time. One
+     * already there with the photo's time counts as imported (it's skipped).
+     * ['status' => 'copied'|'skipped', 'to' => path]
+     */
+    public static function SaveJpeg(array $photo, string $library, string $jpeg): array
+    {
+        $dir = dirname(self::Destination($photo, $library));
+        $stem = pathinfo($photo['name'], PATHINFO_FILENAME);
+        $to = "$dir/$stem.jpg";
+        clearstatcache(true, $to);
+        if (is_file($to) && filemtime($to) === $photo['mtime'])
+            return ['status' => 'skipped', 'to' => $to];
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true))
+            throw new \RuntimeException("Can't make $dir.");
+        $to = self::Free($dir, $stem, 'jpg');
+        self::Write($to, $jpeg);
+        touch($to, $photo['mtime']);
+        return ['status' => 'copied', 'to' => $to];
+    }
+
+    /** "$dir/$stem.$ext", or with -2, -3… when that's taken. */
+    public static function Free(string $dir, string $stem, string $ext): string
+    {
+        $to = "$dir/$stem.$ext";
+        for ($i = 2; file_exists($to); $i++)
+            $to = "$dir/$stem-$i.$ext";
+        return $to;
+    }
+
+    /** Writes to a temporary name, then renames: nothing half-written is ever seen under the real name. */
+    public static function Write(string $to, string $bytes): void
+    {
+        $tmp = dirname($to) . '/.' . basename($to) . '.xe-photo-tmp';
+        if (@file_put_contents($tmp, $bytes) !== strlen($bytes))
+        {
+            @unlink($tmp);
+            throw new \RuntimeException("Couldn't write " . basename($to) . ' (is the disk full?).');
+        }
+        rename($tmp, $to);
+    }
 }

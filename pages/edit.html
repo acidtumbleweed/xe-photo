@@ -38,6 +38,23 @@
             <p class="note">This is the preview your camera stored inside the RAW file. {photo[rawHint]}</p>
         </if>
 
+        <details class="section ai" data-section="AI">
+            <summary><span class="section-name">Ask AI</span></summary>
+            <div class="section-body">
+                <p class="ai-state" data-ai-state hidden></p>
+                <form class="ai-form" data-ai-form>
+                    <textarea name="prompt" rows="3" maxlength="2000" aria-label="What to change"
+                              placeholder="Say what to change, e.g. “warmer, open up the faces, then save it as Golden hour”"></textarea>
+                    <div class="ai-buttons">
+                        <button type="submit" class="primary" data-ai-edit title="Change the photo as you say (Ctrl+Enter)">Change it</button>
+                        <button type="button" data-ai-suggest title="Looks that would suit this photo: nothing changes until you pick one">Suggest</button>
+                    </div>
+                </form>
+                <p class="ai-busy muted" data-ai-busy hidden></p>
+                <div class="ai-log" data-ai-log aria-live="polite"></div>
+            </div>
+        </details>
+
         <details class="section" data-section="Templates">
             <summary><span class="section-name">Templates</span><span class="section-dot" title="Changed"></span>
                 <button type="button" class="section-reset" data-template-none title="No template">↺</button></summary>

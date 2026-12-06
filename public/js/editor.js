@@ -6,9 +6,10 @@
 // window never waits. The view: Fit, or a zoom level (device pixels per photo pixel) around a centre; the wheel zooms
 // around the pointer, a drag moves the photo, and until the new pixels arrive the old ones are moved and scaled.
 import { api, toast, desktop } from './ui.js';
+import { makeDeveloper, openPhoto, developWhole, jpegOf } from './photo.js';
 import {
-  DEFAULTS, APERTURES, TEMPLATES, HIDDEN, RAW_BASELINE, clean, resolve, developImg, fromImageData, parsePPM,
-  cropU16, shrinkImg, reach, headroomOf, neutralFrom, autoWhite, drawHistogram, drawFitted,
+  DEFAULTS, APERTURES, TEMPLATES, HIDDEN, RAW_BASELINE, clean, resolve, shrinkImg, reach, headroomOf, neutralFrom,
+  autoWhite, drawHistogram,
 } from './develop.js';
 
 const root = document.querySelector('.editor');
@@ -53,40 +54,7 @@ const dpr = () => window.devicePixelRatio || 1;
 
 // region developing (in a worker; on this thread if workers can't start)
 
-const worker = (() => {
-  let w = null;
-  try { w = new Worker(new URL('./develop-worker.js', import.meta.url), { type: 'module' }); } catch { w = null; }
-  const waiting = new Map();
-  let next = 1;
-  const local = new Map();
-  if (w) {
-    w.onmessage = ({ data }) => {
-      const p = waiting.get(data.id);
-      waiting.delete(data.id);
-      if (p) data.error ? p.reject(new Error(data.error)) : p.resolve(data);
-    };
-    w.onerror = () => { for (const p of waiting.values()) p.reject(new Error('The developer stopped.')); waiting.clear(); };
-  }
-  return {
-    set(key, img) {
-      if (w) w.postMessage({ op: 'set', key, img: { width: img.width, height: img.height, data: img.data } });
-      else local.set(key, { img, cache: {} });
-    },
-    develop(key, s, opts, histogram) {
-      if (!w) {
-        const p = local.get(key);
-        const hist = histogram ? [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)] : null;
-        const bytes = developImg(p.img, s, { ...opts, histogram: hist, cache: p.cache });
-        return Promise.resolve({ bytes, histogram: hist, width: p.img.width, height: p.img.height });
-      }
-      const id = next++;
-      return new Promise((resolve, reject) => {
-        waiting.set(id, { resolve, reject });
-        w.postMessage({ op: 'develop', id, key, settings: s, opts, histogram });
-      });
-    },
-  };
-})();
+const worker = makeDeveloper();
 
 // endregion
 
@@ -94,87 +62,21 @@ const worker = (() => {
 
 async function open() {
   try {
-    photo = fromRaw ? await openRaw() : await openJpeg();
+    photo = await openPhoto({
+      image: root.dataset.image, raw: rawUrl,
+      onStatus: (text) => {
+        // Before the picture is up the loading line says it; later (the full-size RAW) the hint on the stage.
+        if (!photo) { if (text) loading.textContent = text; return; }
+        hint.textContent = text || '';
+        hint.hidden = !text;
+      },
+    });
   } catch (err) {
     loading.textContent = err.message || 'This photo couldn\'t be opened.';
     return;
   }
   loading.hidden = true;
   fitPreview();
-}
-
-async function openJpeg() {
-  const img = new Image();
-  img.decoding = 'async';
-  img.src = root.dataset.image;
-  try {
-    await img.decode();
-  } catch {
-    throw new Error('This photo couldn\'t be opened.');
-  }
-  return {
-    width: img.naturalWidth, height: img.naturalHeight,
-    fitted: (side) => {
-      const c = drawFitted(img, side);
-      return fromImageData(c.getContext('2d').getImageData(0, 0, c.width, c.height));
-    },
-    // A part of the photo (in its pixels) as an Img, `scale` of its size.
-    region: async (x, y, w, h, scale = 1) => {
-      const c = document.createElement('canvas');
-      c.width = Math.max(1, Math.round(w * scale));
-      c.height = Math.max(1, Math.round(h * scale));
-      const ctx = c.getContext('2d');
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, x, y, w, h, 0, 0, c.width, c.height);
-      return fromImageData(ctx.getImageData(0, 0, c.width, c.height));
-    },
-  };
-}
-
-async function fetchPPM(size) {
-  const r = await fetch(rawUrl + '&size=' + size);
-  if (!r.ok) throw new Error((await r.text()) || 'The RAW file couldn\'t be decoded.');
-  return parsePPM(await r.arrayBuffer());
-}
-
-async function openRaw() {
-  loading.textContent = 'Developing the RAW file…';
-  const half = await fetchPPM('half');
-  let full = null;
-  let loadingFull = null;
-  const getFull = () => {
-    loadingFull ??= (async () => {
-      hint.textContent = 'Loading the full-size RAW…';
-      hint.hidden = false;
-      try { full = await fetchPPM('full'); } finally { hint.hidden = true; }
-      // Twice the half-size decode is the size to a pixel or two: from now on, the real one.
-      p.width = full.width;
-      p.height = full.height;
-      return full;
-    })();
-    return loadingFull;
-  };
-  const p = {
-    width: half.width * 2, height: half.height * 2,
-    fitted: (side) => {
-      const k = Math.max(1, Math.floor(Math.max(half.width, half.height) / side));
-      return shrinkImg(cropU16(half, 0, 0, half.width, half.height, k), side);
-    },
-    region: async (x, y, w, h, scale = 1) => {
-      // Up to 50% the half-size decode has every pixel needed; past it, the full one.
-      const fromHalf = scale <= 0.5 && !full;
-      const src = fromHalf ? half : await getFull();
-      const f = fromHalf ? 0.5 : 1;
-      const sx = Math.max(0, Math.min(Math.round(x * f), src.width - 1));
-      const sy = Math.max(0, Math.min(Math.round(y * f), src.height - 1));
-      const sw = Math.max(1, Math.min(Math.round(w * f), src.width - sx));
-      const sh = Math.max(1, Math.min(Math.round(h * f), src.height - sy));
-      const k = Math.max(1, Math.floor(f / scale));
-      const part = cropU16(src, sx, sy, sw, sh, k);
-      return shrinkImg(part, Math.max(1, Math.round(Math.max(w, h) * scale)));
-    },
-  };
-  return p;
 }
 
 // endregion
@@ -476,7 +378,7 @@ window.addEventListener('pointercancel', stopDragging);
 document.querySelector('[data-reset-all]').addEventListener('click', () => { activeTemplate = null; change({ ...DEFAULTS, template: null }); });
 
 // Sections: open or shut by a click on the heading, remembered; ↺ puts that section back.
-const OPEN_DEFAULT = { Templates: true, Light: true, Colour: true };
+const OPEN_DEFAULT = { AI: true, Templates: true, Light: true, Colour: true };
 const openState = (() => { try { return JSON.parse(localStorage.getItem('xp-photo-sections') || '{}'); } catch { return {}; } })();
 for (const sec of sections) {
   const name = sec.dataset.section;
@@ -565,20 +467,26 @@ document.querySelector('[data-template-save-open]').addEventListener('click', ()
   saveForm.name.focus();
 });
 document.querySelector('[data-template-save-cancel]').addEventListener('click', () => { saveForm.hidden = true; });
-saveForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
+/** Saves what the photo looks like now as the person's own template, and the photo then uses it at 100%. */
+async function saveTemplate(name) {
   const now = resolve(settings);
   const values = Object.fromEntries(Object.keys(DEFAULTS).filter((k) => !HIDDEN.includes(k) && now[k] !== DEFAULTS[k]).map((k) => [k, now[k]]));
+  const r = await api('/api/templates', { name, values });
+  ownTemplates = r.templates;
+  // The photo now uses it, at 100%, in place of its own settings for those keys.
+  activeTemplate = { name: r.template.name, values: r.template.values };
+  const reset = Object.fromEntries(Object.keys(r.template.values).map((k) => [k, DEFAULTS[k]]));
+  change({ ...reset, template: { ...activeTemplate, amount: 100 } });
+  drawTemplates();
+  return r.template;
+}
+
+saveForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
   try {
-    const r = await api('/api/templates', { name: saveForm.name.value, values });
-    ownTemplates = r.templates;
+    const t = await saveTemplate(saveForm.name.value);
     saveForm.hidden = true;
-    // The photo now uses it, at 100%, in place of its own settings for those keys.
-    activeTemplate = { name: r.template.name, values: r.template.values };
-    const reset = Object.fromEntries(Object.keys(r.template.values).map((k) => [k, DEFAULTS[k]]));
-    change({ ...reset, template: { ...activeTemplate, amount: 100 } });
-    drawTemplates();
-    toast(`Saved the template “${r.template.name}”.`);
+    toast(`Saved the template “${t.name}”.`);
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -598,6 +506,171 @@ deleteButton.addEventListener('click', async () => {
 });
 
 drawTemplates();
+
+// endregion
+
+// region ask AI: xe-agent (the person's own agents) sees the photo as it looks now and moves the settings
+
+const aiSection = document.querySelector('.section.ai');
+const aiForm = document.querySelector('[data-ai-form]');
+const aiState = document.querySelector('[data-ai-state]');
+const aiBusy = document.querySelector('[data-ai-busy]');
+const aiLog = document.querySelector('[data-ai-log]');
+const aiButtons = [...aiSection.querySelectorAll('button')];
+const aiHistory = [];   // earlier turns, so "a bit more" means something
+let aiWorking = false;
+
+const labelOf = (key) => document.querySelector(`label[for="s-${key}"] span`)?.textContent || key;
+
+function aiShowState(state) {
+  aiState.textContent = state.message || '';
+  aiState.hidden = !state.message;
+  // Pending: asking still works (it tells them where to allow it); not running or blocked: nothing to ask.
+  const off = !state.running || state.status === 'blocked' || !state.vision;
+  for (const b of aiButtons) b.disabled = off || aiWorking || !editable;
+}
+
+async function aiCheck() {
+  try {
+    const r = await fetch('/api/ai', { cache: 'no-store' });
+    aiShowState(await r.json());
+  } catch { /* closing */ }
+}
+
+/** The photo as it looks now (the whole frame), at most 1024 px across, as base64 JPEG. */
+async function snapshot() {
+  const src = view.fit ? canvas : backdrop;
+  const k = Math.min(1, 1024 / Math.max(src.width, src.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(src.width * k));
+  c.height = Math.max(1, Math.round(src.height * k));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  const blob = await jpegOf(c, 0.85);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function changeChips(changes) {
+  const box = el('div', 'ai-changes');
+  for (const [k, v] of Object.entries(changes)) {
+    const chip = el('span');
+    chip.append(labelOf(k) + ' ', el('b', '', format(k, v)));
+    box.append(chip);
+  }
+  return box;
+}
+
+/** Applies changes the way a slider would, and returns how to put things back. */
+function applyChanges(changes) {
+  const before = { settings: { ...settings }, template: activeTemplate };
+  change(changes);
+  return () => {
+    activeTemplate = before.template;
+    change({ ...before.settings, template: before.settings.template ?? null });
+    drawTemplates();
+  };
+}
+
+function suggestionCard(sg, turn) {
+  const card = el('div', 'ai-suggestion');
+  const h = el('h4');
+  const apply = el('button', '', 'Apply');
+  apply.type = 'button';
+  h.append(el('span', '', sg.title), apply);
+  card.append(h);
+  if (sg.why) card.append(el('p', '', sg.why));
+  card.append(changeChips(sg.changes));
+  let undo = null;
+  apply.addEventListener('click', () => {
+    if (undo) { undo(); undo = null; apply.textContent = 'Apply'; card.classList.remove('applied'); return; }
+    // One suggestion at a time: undo another one applied from this answer first.
+    turn.querySelector('.ai-suggestion.applied button')?.click();
+    undo = applyChanges(sg.changes);
+    apply.textContent = 'Undo';
+    card.classList.add('applied');
+  });
+  return card;
+}
+
+async function askAi(mode) {
+  if (aiWorking || !photo) return;
+  const prompt = aiForm.prompt.value.trim();
+  if (mode === 'edit' && !prompt) { aiForm.prompt.focus(); return; }
+  aiWorking = true;
+  aiButtons.forEach((b) => { b.disabled = true; });
+  aiBusy.textContent = 'Asking your agent… (xe-agent may ask you to approve it in its own window)';
+  aiBusy.hidden = false;
+  const turn = el('div', 'ai-turn');
+  const ask = el('p', 'ai-ask');
+  ask.append(el('b', '', mode === 'suggest' ? 'Suggest' : 'You'), ': ' + (prompt || 'looks for this photo'));
+  turn.append(ask);
+  try {
+    await flush();
+    const r = await api('/api/ai/edit', { p: path, mode, prompt, settings, image: await snapshot(), history: aiHistory });
+    turn.append(el('p', 'ai-reply', r.reply || (mode === 'suggest' ? 'Some looks to try:' : 'Done.')));
+    const changed = Object.keys(r.changes).length > 0;
+    let saved = null;
+    let undo = null;
+    if (changed) {
+      undo = applyChanges(r.changes);
+      turn.append(changeChips(r.changes));
+    }
+    if (r.template) {
+      try {
+        saved = await saveTemplate(r.template);
+      } catch (err) {
+        turn.append(el('p', 'ai-reply error', 'Couldn\'t save the template: ' + err.message));
+      }
+    }
+    if (r.suggestions.length) {
+      const box = el('div', 'ai-suggestions');
+      for (const sg of r.suggestions) box.append(suggestionCard(sg, turn));
+      turn.append(box);
+    }
+    const meta = el('div', 'ai-meta');
+    if (undo) {
+      const b = el('button', 'link-button', 'Undo');
+      b.type = 'button';
+      b.addEventListener('click', () => { undo(); b.remove(); });
+      meta.append(b);
+    }
+    if (saved) meta.append(el('span', '', `Saved as the template “${saved.name}”`));
+    meta.append(el('span', '', [r.agent, r.effort].filter(Boolean).join(' · ')));
+    turn.append(meta);
+    aiHistory.push({
+      ask: (mode === 'suggest' ? 'Suggest looks. ' : '') + prompt,
+      reply: r.reply + (changed ? ' [Set: ' + Object.entries(r.changes).map(([k, v]) => `${k}=${v}`).join(', ') + ']' : '')
+        + (r.suggestions.length ? ' [Suggested: ' + r.suggestions.map((x) => x.title).join(', ') + ']' : ''),
+    });
+    if (mode === 'edit') aiForm.prompt.value = '';
+  } catch (err) {
+    turn.append(el('p', 'ai-reply error', err.message));
+  } finally {
+    aiLog.prepend(turn);
+    aiBusy.hidden = true;
+    aiWorking = false;
+    aiCheck();
+  }
+}
+
+aiForm.addEventListener('submit', (e) => { e.preventDefault(); askAi('edit'); });
+aiSection.querySelector('[data-ai-suggest]').addEventListener('click', () => askAi('suggest'));
+aiForm.prompt.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); askAi('edit'); }
+});
+aiSection.addEventListener('toggle', () => { if (aiSection.open) aiCheck(); });
+if (aiSection.open) aiCheck();
 
 // endregion
 
@@ -761,33 +834,8 @@ document.addEventListener('keyup', (e) => { if (e.key === '\\' && showOriginal) 
 
 // region export
 
-/**
- * The whole photo at full size through the same develop step, a strip at a time (a 24 MP photo in floats at once
- * would be several hundred MB), each strip with enough rows around it for the blurs to match across the seams.
- */
-async function developFull(onProgress) {
-  if (fromRaw) await photo.region(0, 0, 1, 1, 1);   // the full-size RAW, for its exact size
-  const W = photo.width, H = photo.height;
-  const s = settings;
-  const m = reach(s, W, H, shotAperture);
-  const headroom = resolve(s).highlights < 0 ? headroomOf(preview, s, baseline) : undefined;
-  const out = document.createElement('canvas');
-  out.width = W;
-  out.height = H;
-  const ctx = out.getContext('2d');
-  const rows = Math.max(64, Math.floor(4e6 / W));
-  for (let y = 0; y < H; y += rows) {
-    const h = Math.min(rows, H - y);
-    const ry = Math.max(0, y - m), rh = Math.min(H, y + h + m) - ry;
-    const img = await photo.region(0, ry, W, rh, 1);
-    worker.set('export', img);
-    const r = await worker.develop('export', s, { fullW: W, fullH: H, scale: 1, offX: 0, offY: ry, shotAperture, baseline, headroom }, false);
-    const from = (y - ry) * r.width * 4;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(r.bytes.buffer, r.bytes.byteOffset + from, r.width * h * 4), r.width, h), 0, y);
-    onProgress((y + h) / H);
-  }
-  return out;
-}
+/** The whole photo at full size, through the same develop step (photo.js developWhole). */
+const developFull = (onProgress) => developWhole(photo, settings, worker, { shotAperture, preview, onProgress });
 
 document.querySelector('[data-export]').addEventListener('click', async (e) => {
   const button = e.currentTarget;
@@ -808,8 +856,7 @@ document.querySelector('[data-export]').addEventListener('click', async (e) => {
   try {
     await flush();
     const full = await developFull((f) => { saveState.textContent = `Exporting… ${Math.round(f * 100)}%`; });
-    const blob = await new Promise((ok) => full.toBlob(ok, 'image/jpeg', 0.92));
-    if (!blob) throw new Error('The picture couldn\'t be encoded.');
+    const blob = await jpegOf(full, 0.92);
     if (to) {
       const r = await api('/api/export?' + new URLSearchParams({ p: path, to }), blob);
       toast(`Exported ${r.to.split('/').pop()} (${r.size}).`);

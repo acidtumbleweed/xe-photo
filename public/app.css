@@ -243,6 +243,56 @@ button.active { background: #3a3d44; border-color: var(--accent); }
 .template-save input { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; color: var(--text); background: #1a1b1e; border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; }
 .template-save button { padding: 4px 9px; font-size: 12px; }
 
+/* Ask AI (editor.js region ai; the agents live in xe-agent) */
+.ai-state { font-size: 12.5px; color: var(--muted); background: var(--raise); border-radius: 6px; padding: 7px 9px; margin: 2px 0 8px; }
+.ai-form textarea {
+  display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 54px; font: inherit; font-size: 12.5px;
+  color: var(--text); background: #1a1b1e; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+}
+.ai-form textarea:focus { outline: none; border-color: var(--accent); }
+.ai-buttons { display: flex; gap: 6px; margin-top: 6px; }
+.ai-buttons button { padding: 4px 11px; font-size: 12.5px; }
+.ai-busy { font-size: 12px; margin: 8px 0 0; }
+.ai-busy::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: ai-spin 0.8s linear infinite; vertical-align: -1px; }
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+.ai-log { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.ai-turn { font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 9px; }
+.ai-ask { color: var(--muted); margin: 0 0 4px; }
+.ai-ask b { color: var(--text); font-weight: 600; }
+.ai-reply { margin: 0 0 6px; line-height: 1.45; }
+.ai-reply.error { color: #ffb3a8; }
+.ai-changes { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 6px; }
+.ai-changes span { font-size: 11.5px; padding: 1px 7px; border-radius: 10px; background: var(--raise); color: var(--muted); font-variant-numeric: tabular-nums; }
+.ai-changes span b { color: var(--text); font-weight: 500; }
+.ai-meta { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); }
+.ai-meta .link-button { font-size: 12px; padding: 0; }
+.ai-suggestions { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
+.ai-suggestion { background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+.ai-suggestion h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 3px; font-size: 12.5px; font-weight: 600; }
+.ai-suggestion h4 span { flex: 1; }
+.ai-suggestion h4 button { padding: 2px 9px; font-size: 11.5px; }
+.ai-suggestion p { margin: 0 0 5px; color: var(--muted); line-height: 1.4; }
+.ai-suggestion.applied { border-color: var(--accent); }
+
+/* Batch import/export (library.js region batch): a plan, from AI or by hand, checked before it runs */
+.batch { padding: 10px 20px 12px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
+.batch-ask { display: flex; gap: 6px; align-items: center; }
+.batch-ask input { flex: 1; min-width: 0; }
+.batch input[type=text], .batch input[type=number], .batch select {
+  font: inherit; font-size: 13px; color: var(--text); background: #1a1b1e; border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px;
+}
+.batch input:focus, .batch select:focus { outline: none; border-color: var(--accent); }
+.batch input[type=number] { width: 4.2em; }
+.batch .ai-state, .batch .ai-busy { margin: 8px 0 0; }
+.batch .ai-reply { margin: 10px 0 0; }
+.batch-fields { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px; }
+.batch-fields label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.batch-fields label.check { color: var(--text); }
+.batch-fields label.folder { flex: 1 1 340px; }
+.batch-fields label.folder input { flex: 1; min-width: 0; }
+.batch-fields label[hidden] { display: none; }
+.batch-go { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+
 /* Zoom */
 .zoom-control { display: flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 6px; padding: 1px 2px; background: var(--raise); }
 .zoom-control .icon-button { padding: 2px 7px; font-size: 16px; line-height: 1; }

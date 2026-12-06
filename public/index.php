@@ -9,6 +9,7 @@
  *   GET  /raw              a RAW file decoded (?size=half|full): linear 16-bit PPM for the editor's pipeline
  *   GET  /api/sources      the cards in now (the window asks every few seconds)
  *   POST /api/…            edits, templates, import, export, eject, folders, the library's place
+ *   GET  /api/ai           whether xe-agent can be used; POST /api/ai/edit, /api/ai/plan ask it (src/Ai.php)
  *
  * It runs the same in phpxe-desktop and in a browser (php -S 127.0.0.1:8000 -t public): desktop-only parts check
  * Desktop::IsDesktop(). Every path it's given must be a photo inside a source (Sources::Inside), nothing else.
@@ -17,6 +18,8 @@
 use Acidtumbleweed\Phpxe\Assembly\AssemblyLoader;
 use Acidtumbleweed\Phpxe\Assembly\Pipeline\Import\PhpImporter;
 use Phpxe\Desktop\Desktop;
+use XePhoto\Ai;
+use XePhoto\AiError;
 use XePhoto\Card;
 use XePhoto\Develop;
 use XePhoto\Exif;
@@ -42,6 +45,7 @@ $sources = new Sources($store, Sources::DefaultMediaRoots(), $library);
 $previews = new Previews($cacheDir);
 $raw = new Raw($cacheDir);
 $templates = new Templates($store);
+$ai = Ai::ForApp($dataDir);
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
@@ -87,6 +91,22 @@ function send_file(string $file, string $type): never
     header('Cache-Control: private, max-age=31536000, immutable');
     readfile($file);
     exit;
+}
+
+/** How many photos a source has: all, new (not imported, cards only), edited, raw, jpeg. */
+function source_counts(array $source, Store $store, Sources $sources): array
+{
+    $edits = $store->AllEdits();
+    $lib = $sources->LibraryPath();
+    $c = ['all' => 0, 'new' => 0, 'edited' => 0, 'raw' => 0, 'jpeg' => 0];
+    foreach (Photos::List($source['root']) as $p)
+    {
+        $c['all']++;
+        $c['new'] += $source['kind'] === 'card' && !Import::IsImported($p, $lib) ? 1 : 0;
+        $c['edited'] += isset($edits[$p['key']]) ? 1 : 0;
+        $c[$p['raw'] ? 'raw' : 'jpeg']++;
+    }
+    return $c;
 }
 
 function link_to(string $route, array $query): string
@@ -167,13 +187,17 @@ try
     if ($method === 'POST' && $path === '/api/export')
     {
         $photo = photo_at($sources, $_GET['p'] ?? null);
-        $to = (string)($_GET['to'] ?? '');
+        // ?to= a file (the editor's Save dialog), or ?dir= a folder (a batch: <name>.jpg, -2… beside others).
+        $batch = isset($_GET['dir']);
+        $to = $batch ? rtrim((string)$_GET['dir'], '/') . '/x.jpg' : (string)($_GET['to'] ?? '');
         if (!preg_match('/\.jpe?g$/i', $to))
             json_out(['error' => 'Export to a .jpg file.'], 400);
+        if ($batch && !is_dir(dirname($to)))
+            @mkdir(dirname($to), 0775, true);
         $dir = realpath(dirname($to));
         if ($dir === false || !is_dir($dir) || !is_writable($dir))
             json_out(['error' => 'Can\'t write in ' . dirname($to) . '.'], 400);
-        $to = $dir . '/' . basename($to);
+        $to = $batch ? Import::Free($dir, pathinfo($photo['name'], PATHINFO_FILENAME), 'jpg') : $dir . '/' . basename($to);
         if (realpath($to) === $photo['path'])
             json_out(['error' => 'That\'s the original: export to a new file, so it stays as it was.'], 400);
         $jpeg = (string)file_get_contents('php://input');
@@ -184,9 +208,62 @@ try
         $tmp = $to . '.xe-photo-export';
         file_put_contents($tmp, $out);
         rename($tmp, $to);
-        if ($desktop)
+        if ($desktop && !$batch)
             Desktop::Notify('Exported ' . basename($to), Sources::Short($dir));
         json_out(['ok' => true, 'to' => $to, 'size' => Photos::Bytes(strlen($out))]);
+    }
+
+    if ($method === 'POST' && $path === '/api/import-jpeg')
+    {
+        // A developed copy made in the window (batch import as JPEG: another size or quality).
+        $photo = photo_at($sources, $_GET['p'] ?? null);
+        $jpeg = (string)file_get_contents('php://input');
+        $info = @getimagesizefromstring($jpeg);
+        if (!$info || $info[2] !== IMAGETYPE_JPEG)
+            json_out(['error' => 'The picture didn\'t arrive whole.'], 400);
+        json_out(Import::SaveJpeg($photo, $sources->LibraryPath(), Exif::Carry($photo['path'], $jpeg)));
+    }
+
+    if ($method === 'GET' && $path === '/api/ai')
+        json_out($ai->State());
+
+    if ($method === 'POST' && $path === '/api/ai/edit')
+    {
+        $b = body();
+        $photo = photo_at($sources, $b['p'] ?? null);
+        @set_time_limit(400);   // xe-agent may ask the person first (up to 5 minutes)
+        $info = array_intersect_key(Exif::Info($photo['path']), array_flip(['Camera', 'Lens', 'Focal length', 'Aperture', 'Shutter', 'ISO', 'Taken']));
+        $info = ['File' => $photo['name'], 'RAW' => $photo['raw'] ? 'yes' : 'no'] + $info;
+        try
+        {
+            json_out($ai->Edit((string)($b['mode'] ?? 'edit'), (string)($b['prompt'] ?? ''), is_array($b['settings'] ?? null) ? $b['settings'] : [],
+                (string)($b['image'] ?? ''), $info, is_array($b['history'] ?? null) ? $b['history'] : []));
+        }
+        catch (AiError $e)
+        {
+            json_out(['error' => $e->getMessage(), 'type' => $e->type], $e->status);
+        }
+    }
+
+    if ($method === 'POST' && $path === '/api/ai/plan')
+    {
+        $b = body();
+        $source = $sources->Find((string)($b['source'] ?? '')) ?? throw new InvalidArgumentException('That source isn\'t there.');
+        @set_time_limit(400);
+        $context = [
+            'source' => ['kind' => $source['kind'], 'name' => $source['name']],
+            'counts' => source_counts($source, $store, $sources),
+            'library' => Sources::Short($sources->LibraryPath()),
+            'exports' => Sources::Short($sources->LibraryPath() . '/Exports'),
+        ];
+        try
+        {
+            json_out($ai->Plan((string)($b['prompt'] ?? ''), $context));
+        }
+        catch (AiError $e)
+        {
+            json_out(['error' => $e->getMessage(), 'type' => $e->type], $e->status);
+        }
     }
 
     if ($method === 'POST' && $path === '/api/eject')
@@ -255,6 +332,7 @@ if ($method === 'GET' && $path === '/')
     $edits = $store->AllEdits();
     $lib = $sources->LibraryPath();
     $isCard = $source['kind'] === 'card';
+    $decoder = Raw::Decoder();
     $days = [];
     $counts = ['all' => 0, 'edited' => 0, 'raw' => 0, 'new' => 0];
     foreach ($photos as $p)
@@ -272,6 +350,8 @@ if ($method === 'GET' && $path === '/')
             'time' => date('H:i', $p['mtime']),
             'title' => $p['name'] . ' · ' . Photos::Bytes($p['size']) . ' · ' . date('j M Y H:i', $p['mtime']),
             'thumb' => link_to('/thumb', ['p' => $p['path'], 'k' => $p['key']]),
+            'image' => link_to('/image', ['p' => $p['path'], 'k' => $p['key']]),
+            'rawData' => $p['raw'] && $decoder !== null ? link_to('/raw', ['p' => $p['path'], 'k' => $p['key']]) : '',
             'url' => link_to('/edit', ['source' => $source['id'], 'p' => $p['path']]),
         ];
         $day = date('Y-m-d', $p['mtime']);
@@ -291,6 +371,7 @@ if ($method === 'GET' && $path === '/')
         ->Set('days', array_values($days))
         ->Set('counts', $counts)
         ->Set('libraryShort', Sources::Short($lib))
+        ->Set('exportsDir', $lib . '/Exports')
         ->Set('signature', $sources->Signature())
         ->Execute();
     exit;

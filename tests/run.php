@@ -5,6 +5,8 @@
 require __DIR__ . '/../vendor/autoload.php';
 require __DIR__ . '/Fixtures.php';
 
+use XePhoto\Ai;
+use XePhoto\AiError;
 use XePhoto\Develop;
 use XePhoto\Exif;
 use XePhoto\Import;
@@ -15,6 +17,7 @@ use XePhoto\Sources;
 use XePhoto\Store;
 use XePhoto\Templates;
 use XePhoto\Tests\Fixtures;
+use XeAgent\Client\XeAgentError;
 
 $tmp = sys_get_temp_dir() . '/xe-photo-test-' . getmypid();
 mkdir($tmp, 0775, true);
@@ -238,6 +241,113 @@ check('XEPHOTO_RAW_DECODER=none: no decoder (the editor shows the camera preview
 try { $rawCache->Decoded(['key' => 'k3'] + $rawPhoto, true); $err = ''; } catch (RuntimeException $e) { $err = $e->getMessage(); }
 check('without a decoder, the install hint', $err === Raw::INSTALL_HINT);
 putenv('XEPHOTO_RAW_DECODER');
+
+// endregion
+
+// region AI (through xe-agent; a stand-in connection here)
+
+/** A stand-in for the xe-agent client: records each request and answers with $answer (or throws it). */
+final class FakeAgent
+{
+    public array $asked = [];
+    public function __construct(public mixed $answer = [], public string $status = 'allowed', public array $check = []) {}
+    public function Status(): string { return $this->status; }
+    public function Check(): array { return $this->check + ['status' => $this->status, 'abilities' => ['vision' => true, 'schema' => true]]; }
+    public function Ask(string $task, string|array $prompt, array $opts = []): array
+    {
+        $this->asked[] = ['task' => $task, 'prompt' => $prompt, 'opts' => $opts];
+        if ($this->answer instanceof \Throwable)
+            throw $this->answer;
+        return $this->answer;
+    }
+}
+
+$jpegB64 = base64_encode("\xFF\xD8\xFF\xD9");
+check('AI: every task needs only abilities xe-agent knows', array_diff(array_merge(...array_column(Ai::TASKS, 'needs')), ['vision', 'schema']) === []);
+check('AI: every setting it may move is explained, none set by a tool',
+    array_keys(Ai::Settings()) === array_keys(Ai::MEANING) && !isset(Ai::Settings()['wb_r']) && !isset(Ai::Settings()['focus_x']));
+$required = function (array $schema) use (&$required): bool {
+    if (($schema['type'] ?? '') === 'object' && array_keys($schema['properties']) != $schema['required'])
+        return false;
+    foreach (($schema['properties'] ?? []) + (isset($schema['items']) ? ['i' => $schema['items']] : []) as $sub)
+        if (is_array($sub) && !$required($sub))
+            return false;
+    return true;
+};
+check('AI: the answer formats have no optional fields', $required(Ai::EditSchema()) && $required(Ai::PlanSchema()));
+
+$c = Ai::CleanChanges([['setting' => 'exposure', 'value' => 9], ['setting' => 'contrast', 'value' => 12.4], ['setting' => 'wb_r', 'value' => 2],
+    ['setting' => 'nope', 'value' => 1], ['setting' => 'saturation', 'value' => 'lots'], ['setting' => 'exposure', 'value' => 0.333]]);
+check('AI changes: in range, on the slider\'s step, no unknown or tool-set settings', $c === ['exposure' => 0.35, 'contrast' => 12.0] || $c == ['exposure' => 0.35, 'contrast' => 12], json_encode($c));
+
+$none = new Ai(fn() => null);
+check('AI state without xe-agent says how to get it', $none->State()['running'] === false && str_contains($none->State()['message'], 'xe-market'));
+try { $none->Edit('edit', 'warmer', [], $jpegB64); $err = null; } catch (AiError $e) { $err = $e; }
+check('AI without xe-agent: 503 with why', $err !== null && $err->status === 503);
+check('AI state while xe-agent waits for the person', str_contains((new Ai(fn() => new FakeAgent([], 'pending')))->State()['message'], 'Allow xe-photo'));
+check('AI state when no agent sees pictures', (new Ai(fn() => new FakeAgent([], 'allowed', ['abilities' => ['vision' => false]])))->State()['vision'] === false);
+
+$agent = new FakeAgent(['data' => [
+    'reply' => 'Warmer, with the faces opened up.',
+    'changes' => [['setting' => 'temperature', 'value' => 18], ['setting' => 'shadows', 'value' => 20]],
+    'save_template' => '  Golden   hour ',
+    'suggestions' => [['title' => 'Softer', 'why' => 'Less clarity for skin.', 'changes' => [['setting' => 'clarity', 'value' => -15]]],
+                      ['title' => 'Empty', 'why' => '', 'changes' => []]],
+], 'effort' => 'medium', 'agent' => 'Opus', 'cost_usd' => 0.01, 'stop' => 'end']);
+$ai = new Ai(fn() => $agent);
+$r = $ai->Edit('edit', 'warmer, open up the faces, save it as Golden hour', ['exposure' => 0.5, 'template' => ['name' => 'Vivid', 'amount' => 50, 'values' => ['contrast' => 15]]],
+    $jpegB64, ['Camera' => 'EOS R6'], [['ask' => 'brighter', 'reply' => 'Done. [Set: exposure=0.5]']]);
+$asked = $agent->asked[0];
+check('AI edit: the photo-edit task, in the set format, with a line for the approval window',
+    $asked['task'] === 'photo-edit' && isset($asked['opts']['schema']) && str_starts_with($asked['opts']['summary'], 'Edit the photo: warmer'));
+$last = end($asked['prompt']);
+check('AI edit: the earlier turn, then the picture with the settings, template and camera',
+    count($asked['prompt']) === 3 && $asked['prompt'][0]['content'] === 'brighter' && $last['content'][0]['type'] === 'image'
+    && str_contains($last['content'][1]['text'], '"exposure":0.5') && str_contains($last['content'][1]['text'], '"Vivid" at 50%')
+    && str_contains($last['content'][1]['text'], 'EOS R6'));
+check('AI edit: changes, the template name tidied, only suggestions that change something',
+    $r['changes'] == ['temperature' => 18, 'shadows' => 20] && $r['template'] === 'Golden hour' && count($r['suggestions']) === 1
+    && $r['suggestions'][0]['changes'] == ['clarity' => -15] && $r['agent'] === 'Opus', json_encode($r));
+$agent->asked = [];
+$r = $ai->Edit('suggest', '', [], $jpegB64);
+check('AI suggest: its own task, nothing changed, no template', $agent->asked[0]['task'] === 'photo-suggest' && $r['changes'] === [] && $r['template'] === '' && count($r['suggestions']) === 1);
+try { $ai->Edit('edit', '  ', [], $jpegB64); $ok = false; } catch (InvalidArgumentException) { $ok = true; }
+check('AI edit needs words', $ok);
+
+foreach (['rejected' => 403, 'not_confirmed' => 408, 'no_capacity' => 429, 'pending' => 403] as $type => $status)
+{
+    $agent->answer = new XeAgentError($type, 'x', '2026-12-07T00:00:00+00:00');
+    try { $ai->Edit('edit', 'warmer', [], $jpegB64); $err = null; } catch (AiError $e) { $err = $e; }
+    check("AI: xe-agent's $type comes back as $status with a message for the person", $err !== null && $err->status === $status && $err->type === $type && $err->getMessage() !== 'x');
+}
+$agent->answer = ['data' => null, 'stop' => 'refusal', 'text' => ''];
+try { $ai->Edit('edit', 'warmer', [], $jpegB64); $msg = ''; } catch (RuntimeException $e) { $msg = $e->getMessage(); }
+check('AI: a refusal says so', str_contains($msg, 'wouldn\'t'));
+
+$agent->answer = ['data' => ['reply' => 'Importing 4 photos as JPEGs.', 'action' => 'import', 'scope' => 'all', 'format' => 'jpeg', 'quality' => 75, 'scale' => 50,
+    'apply_edits' => true, 'folder' => '/should/go'], 'stop' => 'end'];
+$agent->asked = [];
+$context = ['source' => ['kind' => 'card', 'name' => 'EOS_DIGITAL'], 'counts' => ['all' => 4]];
+$r = $ai->Plan('Import all these photos, optimized as jpgs with 75% quality and 50% aspect ratio', $context);
+check('AI plan: the batch task, what the person sees where they are', $agent->asked[0]['task'] === 'photo-batch' && str_contains($agent->asked[0]['prompt'], 'EOS_DIGITAL'));
+check('AI plan: import as JPEG, 75%, half size, no folder for an import',
+    $r['action'] === 'import' && $r['format'] === 'jpeg' && $r['quality'] === 75 && $r['scale'] === 50 && $r['folder'] === '', json_encode($r));
+$p = Ai::CleanPlan(['action' => 'export', 'scope' => 'new', 'format' => 'original', 'quality' => 400, 'scale' => -3, 'folder' => '~/Exports'], ['source' => ['kind' => 'library']]);
+check('AI plan: exports are JPEGs, "new" only on a card, numbers in range, ~ is home',
+    $p['format'] === 'jpeg' && $p['scope'] === 'all' && $p['quality'] === 100 && $p['scale'] === 1 && $p['folder'] === rtrim(getenv('HOME'), '/') . '/Exports', json_encode($p));
+check('AI plan: a relative folder is dropped (the person picks one)', Ai::CleanPlan(['action' => 'export', 'folder' => 'Exports'])['folder'] === '');
+check('AI plan: anything else is "none"', Ai::CleanPlan(['action' => 'delete'])['action'] === 'none');
+
+// A developed JPEG imported: beside the copies, by date, with the photo's time; again = skipped; another file = -2.
+$jpegPhoto = $photos[1];
+$r = Import::SaveJpeg($jpegPhoto, "$tmp/jpeglib", 'first');
+check('SaveJpeg: <name>.jpg in the date folder, the photo\'s time', $r['status'] === 'copied' && str_ends_with($r['to'], '/IMG_0002.jpg')
+    && dirname($r['to']) === dirname(Import::Destination($jpegPhoto, "$tmp/jpeglib")) && filemtime($r['to']) === $jpegPhoto['mtime'] && file_get_contents($r['to']) === 'first', json_encode($r2));
+check('SaveJpeg again: skipped', Import::SaveJpeg($jpegPhoto, "$tmp/jpeglib", 'second')['status'] === 'skipped');
+touch($r['to'], $jpegPhoto['mtime'] - 100);
+$r2 = Import::SaveJpeg($jpegPhoto, "$tmp/jpeglib", 'third');
+check('SaveJpeg beside a different file: -2, nothing overwritten', str_ends_with($r2['to'], '/IMG_0002-2.jpg') && file_get_contents($r['to']) === 'first', json_encode($r2));
+check('no temporary files left', glob(dirname($r['to']) . '/.*tmp') === []);
 
 // endregion
 

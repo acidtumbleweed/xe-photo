@@ -44,6 +44,20 @@ This is the foundation. What it does now:
   - Hold **Before** (or `\`) to see the original, and double-click a slider to reset it. ← → move through the
     photos, and Esc goes back. Edits save themselves.
 - **Export**: a full-size JPEG through the same pipeline as the preview, keeping the camera's EXIF (set upright).
+- **Batch…** (the toolbar): import or export many photos at once. Pick what (all, not imported yet, edited, RAW, JPEG),
+  exact copies or new JPEGs at a quality and size (a percentage), with or without their edits; exports go to a
+  folder you choose. New JPEGs are developed through the same pipeline as the editor, then written as new files
+  (`<name>.jpg`, `-2`… beside another file): imports into the library's date folders, exports into the folder.
+- **AI**, through [xe-agent](https://github.com/acidtumbleweed/xe-agent) (your own agents and budgets, in another
+  app; install it from xe-market). Without it the AI parts say so and everything else works.
+  - In the editor, **Ask AI**: say what to change ("warmer, open up the faces") and it moves the sliders, as you
+    would: Undo puts them back. Ask it to save the result as a template ("…and save it as Golden hour") and it does.
+    **Suggest** asks for looks that suit this photo (it sees the photo as it looks now); each comes with Apply.
+  - In **Batch…**, say what you want ("Import all these photos as JPEGs, 75% quality, half size") and it fills in
+    the plan, which you check and run.
+  - Tasks: *Edit a photo as you ask* and *Suggest edits for a photo* need an agent that sees pictures;
+    *Plan imports and exports* doesn't. xe-agent asks you first for anything costly (in its own window, where
+    you can change the effort), and you choose each task's effort there.
 - **RAW** files (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG…): edited from the sensor's data, with the highlight
   detail a JPEG throws away (Highlights − brings it back). They're decoded by LibRaw's tools, which you install
   once: `sudo apt install libraw-bin` (or the classic `dcraw`). Without them a RAW file shows its camera preview.
@@ -116,6 +130,8 @@ This runs `php tests/run.php` (cards, listing, previews, EXIF, import, edits, RA
 | `src/Templates.php` | Your own edit templates (the built-in ones are `TEMPLATES` in develop.js) |
 | `public/js/develop.js` | The develop pipeline (linear light in floats): preview, zoomed parts, export (in strips) and edited thumbnails all go through it |
 | `public/js/develop-worker.js` | Runs it off the window's thread, each picture with its own stage cache |
+| `src/Ai.php`, `lib/XeAgent.php` | AI through xe-agent (its client, copied from xe-agent): the tasks, what's sent, the answer formats and their checks |
+| `public/js/photo.js` | A photo opened (JPEG or RAW), the develop worker, the whole photo developed at a size: shared by the editor's Export and Batch |
 | `public/js/library.js`, `editor.js` | The two pages' behaviour |
 
 Data (`xe-photo.sqlite`) and the cache live in the app's data and cache folders (`storage/` in a browser).

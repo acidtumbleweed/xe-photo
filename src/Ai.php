@@ -5,6 +5,10 @@ namespace XePhoto;
 use XeAgent\Client\XeAgent;
 use XeAgent\Client\XeAgentError;
 
+// xe-agent's client, copied from xe-agent (one file, two classes): loaded here, so it never depends on the
+// autoloader having been rebuilt.
+require_once __DIR__ . '/../lib/XeAgent.php';
+
 /**
  * xe-photo's AI, through xe-agent (the person's own local gateway: their agents, budgets and approvals). Three tasks:
  * changing a photo from the person's words (and saving the look as a template), suggesting edits from what the agent

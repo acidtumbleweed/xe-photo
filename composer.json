@@ -23,10 +23,7 @@
     "autoload": {
         "psr-4": {
             "XePhoto\\": "src/"
-        },
-        "files": [
-            "lib/XeAgent.php"
-        ]
+        }
     },
     "scripts": {
         "build": "phpxe build pages build --config=phpxe.json --format=php",

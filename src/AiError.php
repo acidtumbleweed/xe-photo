@@ -4,6 +4,10 @@ namespace XePhoto;
 
 use XeAgent\Client\XeAgentError;
 
+// xe-agent's client, copied from xe-agent (one file, two classes): loaded here, so it never depends on the
+// autoloader having been rebuilt.
+require_once __DIR__ . '/../lib/XeAgent.php';
+
 /** An AI request that didn't work, with the HTTP status for the window and a message for the person. */
 final class AiError extends \RuntimeException
 {

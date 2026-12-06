@@ -33,8 +33,8 @@ templates). README.md has the map of the code.
   `Prune`). NEVER pass `-Z` anything but `-`: it writes next to the photo, on a card. argv only, no shell. GET /raw
   serves it; the editor adds `RAW_BASELINE` EV (decoders are ~1.5–2 stops under the camera's JPEG). No decoder =
   the camera preview + `INSTALL_HINT`.
-- **AI** = `Ai` (src/Ai.php) through xe-agent's client (lib/XeAgent.php, copied from xe-agent: keep it in step; loaded
-  by composer `files`). Tasks `TASKS` (photo-edit / photo-suggest need vision + schema, photo-batch schema). The agent
+- **AI** = `Ai` (src/Ai.php) through xe-agent's client (lib/XeAgent.php, copied from xe-agent: keep it in step;
+  `require_once`d by Ai.php/AiError.php, not by Composer, so an old vendor/ still works). Tasks `TASKS` (photo-edit / photo-suggest need vision + schema, photo-batch schema). The agent
   only answers in `EditSchema`/`PlanSchema` (every field required) and only moves `Settings()` (no hidden ones; a new
   slider = a `MEANING` line); answers go through `CleanChanges`/`CleanEdit`/`CleanPlan`, and the window applies them
   like a slider move (editor.js region ai, Undo) or fills the batch plan the person runs (library.js region batch).

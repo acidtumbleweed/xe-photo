@@ -1,7 +1,7 @@
 {
     "id": "com.acidtumbleweed.xephoto",
     "name": "xe-photo",
-    "version": "0.4.6",
+    "version": "0.4.7",
     "description": "See what's on your memory card and edit your photos.",
     "docroot": "public",
     "entry": "public/index.php",

@@ -93,9 +93,17 @@ final class Raw
         if ($tool === null || getenv('XEPHOTO_RAW_DECODER'))
             return [];
         $err = '';
-        $out = self::Capture([$tool, '-v', $path], $err, 20);
+        return self::Identified(self::Capture([$tool, '-v', $path], $err, 20));
+    }
+
+    /**
+     * What `raw-identify -v` printed, as Exif::Info shows it. Its mode and metering numbers are each maker's own codes,
+     * so they're left out.
+     */
+    public static function Identified(string $out): array
+    {
         $info = [];
-        foreach (['Camera' => '/^Camera:\s*(.+?)(?:\s+ID:.*)?$/m', 'Aperture' => '/^Aperture:\s*(f\/[\d.]+)/m',
+        foreach (['Camera' => '/^Camera:\s*(.+?)(?:\s+ID:.*)?$/m', 'Lens' => '/^\tLens:[ \t]*(\S.*)$/m', 'Aperture' => '/^Aperture:\s*(f\/[\d.]+)/m',
                      'Shutter' => '/^Shutter:\s*([\d\/.]+)/m', 'ISO' => '/^ISO speed:\s*(\d+)/m',
                      'Focal length' => '/^Focal length:\s*([\d.]+)\s*mm/m'] as $label => $re)
             if (preg_match($re, $out, $m) && !in_array($m[1], ['f/0.0', '0.0'], true))
@@ -105,6 +113,10 @@ final class Raw
                     'Aperture' => 'f/' . rtrim(rtrim(substr($m[1], 2), '0'), '.'),
                     default => trim($m[1]),
                 };
+        // "Fri Dec  4 10:30:00 2026": the camera's own clock; the year is 1970 (or 1969) when it isn't known.
+        if (preg_match('/^Timestamp:\s*\w+ (\w+ +\d+ [\d:]+ \d+)/m', $out, $m)
+            && ($d = \DateTime::createFromFormat('M j H:i:s Y', preg_replace('/ +/', ' ', $m[1]))) && (int)$d->format('Y') > 1970)
+            $info['Taken'] = $d->format('j M Y, H:i');
         return $info;
     }
 

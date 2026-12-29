@@ -106,6 +106,38 @@ check('Exif::Info camera', ($info['Camera'] ?? '') === 'Testcam X100', json_enco
 check('Exif::Info exposure', ($info['Shutter'] ?? '') === '1/250 s' && ($info['Aperture'] ?? '') === 'f/2.8' && ($info['ISO'] ?? '') === '400' && ($info['Focal length'] ?? '') === '35 mm', json_encode($info));
 check('Exif::Info taken', ($info['Taken'] ?? '') === '4 Dec 2026, 10:30', json_encode($info));
 
+// How the exposure was set: a TIFF-shaped file with only those tags.
+$tags = function (int $mode, int $metering, int $flash, int $bias) use ($tmp): array {
+    $entry = fn(int $tag, int $type, string $value) => pack('vvV', $tag, $type, 1) . str_pad($value, 4, "\0");
+    file_put_contents("$tmp/tags.tif", "II*\0" . pack('V', 8) . pack('v', 1) . $entry(0x8769, 4, pack('V', 26)) . pack('V', 0)
+        . pack('v', 4) . $entry(0x8822, 3, pack('v', $mode)) . $entry(0x9204, 10, pack('V', 80)) . $entry(0x9207, 3, pack('v', $metering))
+        . $entry(0x9209, 3, pack('v', $flash)) . pack('V', 0) . pack('VV', $bias, 3));
+    return Exif::Info("$tmp/tags.tif");
+};
+$info = $tags(3, 3, 0x10, -2);
+check('Exif::Info mode, compensation, metering, flash', $info == ['Mode' => 'Aperture priority', 'Exposure compensation' => '-0.7 EV', 'Metering' => 'Spot', 'Flash' => 'Didn\'t fire'], json_encode($info));
+$info = $tags(0, 255, 0x20, 0);
+check('Exif::Info leaves out an unknown mode or metering, and the flash of a camera without one', $info == ['Exposure compensation' => '0 EV'], json_encode($info));
+check('Exif::Info flash fired', ($tags(1, 5, 0x19, 1)['Flash'] ?? '') === 'Fired');
+
+// A RAW file PHP can't read: a stand-in raw-identify (its real output) fills in the details.
+mkdir("$tmp/bin");
+file_put_contents("$tmp/bin/raw-identify", <<<'SH'
+#!/bin/sh
+printf 'Timestamp: Fri Dec  4 10:30:00 2026\nCamera: Olympus TESTCAM ID: 0x0\n\nEXIF:\n\tLensMake: \n\tLens: 85mm F1.8 Test\n\nMakernotes:\n\tMeteringMode: 261\n\tExposureProgram: 3\n\tLens: \n\n'
+printf 'ISO speed: 800\nShutter: 1/30.0 sec\nAperture: f/5.6\nFocal length: 85.0 mm\n'
+SH);
+chmod("$tmp/bin/raw-identify", 0755);
+file_put_contents("$tmp/unread.orf", 'IIRO');
+$path = (string)getenv('PATH');
+putenv("PATH=$tmp/bin:$path");
+$info = Exif::Details(['path' => "$tmp/unread.orf", 'raw' => true]);
+check('Exif::Details: raw-identify fills in what PHP can\'t read, without the maker\'s own codes', $info == ['Camera' => 'Olympus TESTCAM', 'Lens' => '85mm F1.8 Test',
+    'Aperture' => 'f/5.6', 'Shutter' => '1/30 s', 'ISO' => '800', 'Focal length' => '85 mm', 'Taken' => '4 Dec 2026, 10:30'], json_encode($info));
+check('Exif::Details: only for RAW files', Exif::Details(['path' => "$tmp/unread.orf", 'raw' => false]) === []);
+putenv("PATH=$path");
+check('raw-identify: an unknown date, lens or aperture is left out', Raw::Identified("Timestamp: Thu Jan  1 00:00:00 1970\n\tLens: \nAperture: f/0.0\n") === []);
+
 $edited = Fixtures::Jpeg(Fixtures::Picture(300, 200));
 $carried = Exif::Carry($photos[1]['path'], $edited);
 file_put_contents("$tmp/carried.jpg", $carried);

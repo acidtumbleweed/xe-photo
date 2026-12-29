@@ -39,6 +39,8 @@ templates). README.md has the map of the code.
   slider = a `MEANING` line); answers go through `CleanChanges`/`CleanEdit`/`CleanFeedback`/`CleanPlan`, and the window applies them
   like a slider move (editor.js region ai, Undo) or fills the batch plan the person runs (library.js region batch).
   Feedback changes nothing: its edits are only suggestions with Apply. It never writes files. xe-agent errors → `AiError` (status + a message for the person). Tests use a stand-in agent.
+- **Camera details** = `Exif::Details` (PHP's EXIF reader; for RAW files it can't read, `Raw::Identify` = `raw-identify -v`):
+  the one source for the Photo info panel and what the AI is sent.
 - **Batch** (library.js): new JPEGs = photo.js `openPhoto` + `developWhole(…, {scale})` + `jpegOf`, then POST
   /api/import-jpeg (`Import::SaveJpeg`) or /api/export?dir= (`Import::Free` names); exact copies = /api/import. A
   photo that fails is reported and the rest go on.

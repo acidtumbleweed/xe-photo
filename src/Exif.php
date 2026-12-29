@@ -5,7 +5,23 @@ namespace XePhoto;
 /** A photo's camera details for people, and carrying a photo's EXIF block over to an exported copy. */
 final class Exif
 {
-    /** Camera, lens and exposure, ready to show; missing ones are left out. */
+    /** ExposureProgram and MeteringMode as EXIF numbers them (0 and 255 = unknown or other: left out). */
+    private const MODES = [1 => 'Manual', 'Program', 'Aperture priority', 'Shutter priority', 'Creative', 'Action', 'Portrait', 'Landscape'];
+    private const METERING = [1 => 'Average', 'Centre-weighted', 'Spot', 'Multi-spot', 'Pattern', 'Partial'];
+
+    /**
+     * A photo's camera details (a row of Photos::List), for the Photo info panel and the AI alike. When PHP can't read a
+     * RAW file's exposure (CR3, RAF, ORF, RW2…), LibRaw's own reader fills in what's missing.
+     */
+    public static function Details(array $photo): array
+    {
+        $info = self::Info($photo['path']);
+        if ($photo['raw'] && !isset($info['Camera'], $info['Shutter'], $info['ISO']))
+            $info += Raw::Identify($photo['path']);
+        return $info;
+    }
+
+    /** Camera, lens, exposure and how it was set, ready to show; missing ones are left out. */
     public static function Info(string $path): array
     {
         $e = function_exists('exif_read_data') ? (@exif_read_data($path) ?: []) : [];
@@ -42,6 +58,17 @@ final class Exif
         $fl = $num($e['FocalLength'] ?? null);
         if ($fl)
             $out['Focal length'] = round($fl) . ' mm';
+        $mode = self::MODES[(int)($e['ExposureProgram'] ?? 0)] ?? null;
+        if ($mode !== null)
+            $out['Mode'] = $mode;
+        $bias = $num($e['ExposureBiasValue'] ?? null);
+        if ($bias !== null)
+            $out['Exposure compensation'] = (round($bias, 1) == 0 ? '0' : sprintf('%+.1f', $bias)) . ' EV';
+        $metering = self::METERING[(int)($e['MeteringMode'] ?? 0)] ?? null;
+        if ($metering !== null)
+            $out['Metering'] = $metering;
+        if (is_int($e['Flash'] ?? null) && !($e['Flash'] & 0x20))   // 0x20 = the camera has no flash
+            $out['Flash'] = $e['Flash'] & 1 ? 'Fired' : 'Didn\'t fire';
         if (!empty($e['DateTimeOriginal']))
         {
             $d = \DateTime::createFromFormat('Y:m:d H:i:s', $e['DateTimeOriginal']);

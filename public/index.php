@@ -232,8 +232,7 @@ try
         $b = body();
         $photo = photo_at($sources, $b['p'] ?? null);
         @set_time_limit(400);   // xe-agent may ask the person first (up to 5 minutes)
-        $info = array_intersect_key(Exif::Info($photo['path']), array_flip(['Camera', 'Lens', 'Focal length', 'Aperture', 'Shutter', 'ISO', 'Taken']));
-        $info = ['File' => $photo['name'], 'RAW' => $photo['raw'] ? 'yes' : 'no'] + $info;
+        $info = ['File' => $photo['name'], 'RAW' => $photo['raw'] ? 'yes' : 'no'] + Exif::Details($photo);
         $about = [(string)($b['prompt'] ?? ''), is_array($b['settings'] ?? null) ? $b['settings'] : [], (string)($b['image'] ?? ''),
             $info, is_array($b['history'] ?? null) ? $b['history'] : []];
         try
@@ -387,10 +386,7 @@ if ($method === 'GET' && $path === '/edit')
     $neighbour = fn(int $i) => isset($list[$i]) ? link_to('/edit', ['source' => $source['id'], 'p' => $list[$i]]) : '';
     $settings = $store->Edits($photo['key']) ?? [];
     @mkdir($sources->LibraryPath() . '/Exports', 0775, true);
-    $exif = Exif::Info($photo['path']);
-    // RAW files PHP can't read (CR3, RAF…): LibRaw's own reader fills in what's missing.
-    if ($photo['raw'] && count($exif) < 3)
-        $exif += Raw::Identify($photo['path']);
+    $exif = Exif::Details($photo);
     $info = ['File' => $photo['name'], 'Size' => Photos::Bytes($photo['size'])] + $exif;
     $decoder = $photo['raw'] ? Raw::Decoder() : null;
     $loader->Context('edit')

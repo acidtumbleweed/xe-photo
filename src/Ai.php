@@ -382,7 +382,7 @@ final class Ai
             . "among subject and story, composition and framing, light, timing, focus and depth of field, exposure, colour, and the "
             . "edit. Be specific: name what you see and where in the frame, never advice that would fit any photo. Don't flatter, "
             . "and don't invent faults: a strong photo may need little. Unusual choices may be deliberate: say what they do. "
-            . "Use the camera details when they explain something (a slow shutter and blur), and don't guess those you aren't given. "
+            . "Use the camera details when they explain something (a slow shutter and blur, the mode or metering behind an exposure), and don't guess those you aren't given. "
             . "You see a reduced copy, so don't judge fine sharpness or noise from it; suggest checking at 100% if it matters. "
             . "Tell apart what belongs to taking the photo and what to editing it.\n\n"
             . "- reply: two or three plain sentences: your overall impression, or the answer to what they ask.\n"

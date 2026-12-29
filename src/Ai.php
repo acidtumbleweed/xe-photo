@@ -32,7 +32,7 @@ final class Ai
          'description' => 'Turns what you ask into an import or export plan you check before it runs.'],
     ];
 
-    /** What each setting does, for the agent. Hidden ones (white balance picker, focus point) aren't offered. */
+    /** What each setting does, for the agent. Of the ones a tool sets, only PLACED are offered. */
     public const MEANING = [
         'exposure' => 'overall brightness in stops (EV), like the camera\'s exposure',
         'brightness' => 'lifts or lowers the midtones',
@@ -54,12 +54,17 @@ final class Ai
         'noise' => 'luminance noise reduction',
         'noise_colour' => 'colour noise reduction',
         'aperture' => 'simulated wider aperture (background blur): 0 = as shot, 1..10 = f/16, 11, 8, 5.6, 4, 2.8, 2, 1.4, 1.2, 0.95',
-        'focus_size' => 'how much around the focus point stays sharp when aperture is used',
+        'focus_size' => 'how much around the focus point stays sharp when aperture is used: 5 to 15 for a face, more for a whole figure',
+        'focus_x' => 'the focus point, across the frame as you see it: 0 = left edge, 1 = right edge',
+        'focus_y' => 'the focus point, down the frame: 0 = top edge, 1 = bottom edge',
         'vignette' => 'negative darkens the corners, positive lightens them',
         'vignette_mid' => 'how far the vignette reaches in',
         'vignette_feather' => 'how soft the vignette\'s edge is',
         'grain' => 'film grain',
     ];
+
+    /** Set by a tool on the photo, but the agent may place them too (it sees the photo): only ever both at once. */
+    public const PLACED = ['focus_x', 'focus_y'];
 
     public const FORMATS = ['original', 'jpeg'];
     public const SCOPES = ['all', 'new', 'edited', 'raw', 'jpeg'];
@@ -272,7 +277,7 @@ final class Ai
     {
         $out = [];
         foreach (Develop::SLIDERS as $key => [$label, , $min, $max, , $default, $kind])
-            if ($kind !== 'hidden')
+            if ($kind !== 'hidden' || in_array($key, self::PLACED, true))
                 $out[$key] = ['label' => $label, 'min' => $min, 'max' => $max, 'default' => $default, 'meaning' => self::MEANING[$key] ?? $label];
         return $out;
     }
@@ -371,7 +376,11 @@ final class Ai
         $lines = [];
         foreach (self::Settings() as $key => $s)
             $lines[] = "- $key ({$s['min']} to {$s['max']}, default {$s['default']}): {$s['meaning']}";
-        return implode("\n", $lines);
+        return implode("\n", $lines) . "\n"
+            . "The aperture setting only blurs what's away from the focus point, which starts in the middle of the frame. So whenever "
+            . "you set aperture, also set focus_x and focus_y, in the same changes, on what should stay sharp: find it in the "
+            . "picture and estimate where its centre is (for a person, animal or figure, the face). It can't sharpen what the "
+            . "camera left out of focus: if the subject itself is soft, say so and keep any added blur mild.";
     }
 
     private static function FeedbackSystem(): string
@@ -446,12 +455,15 @@ final class Ai
             $key = is_array($c) ? (string)($c['setting'] ?? '') : '';
             $v = is_array($c) ? ($c['value'] ?? null) : null;
             $s = $all[$key] ?? null;
-            if ($s === null || $s[6] === 'hidden' || !is_numeric($v) || !is_finite((float)$v))
+            if ($s === null || ($s[6] === 'hidden' && !in_array($key, self::PLACED, true)) || !is_numeric($v) || !is_finite((float)$v))
                 continue;
             $v = max($s[2], min($s[3], (float)$v));
             $v = round(round($v / $s[4]) * $s[4], $s[4] < 0.01 ? 4 : 2);
             $out[$key] = $v + 0;
         }
+        // Half a focus point is none.
+        if (count(array_intersect_key($out, array_flip(self::PLACED))) === 1)
+            $out = array_diff_key($out, array_flip(self::PLACED));
         return $out;
     }
 

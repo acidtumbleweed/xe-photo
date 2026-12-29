@@ -431,6 +431,7 @@ function drawTemplates() {
       activeTemplate = { name: t.name, values: t.values };
       const pct = same ? Number(amount.value) : 100;
       change({ template: { name: t.name, amount: pct, values: t.values } });
+      offerFocus();
     });
     list.append(b);
   }
@@ -565,8 +566,10 @@ function el(tag, cls, text) {
 function changeChips(changes) {
   const box = el('div', 'ai-changes');
   for (const [k, v] of Object.entries(changes)) {
+    if (k === 'focus_y') continue;   // the focus point is one chip
     const chip = el('span');
-    chip.append(labelOf(k) + ' ', el('b', '', format(k, v)));
+    if (k === 'focus_x') chip.append(el('b', '', 'Focus point'), ' placed');
+    else chip.append(labelOf(k) + ' ', el('b', '', format(k, v)));
     box.append(chip);
   }
   return box;
@@ -576,11 +579,24 @@ function changeChips(changes) {
 function applyChanges(changes) {
   const before = { settings: { ...settings }, template: activeTemplate };
   change(changes);
+  if ('focus_x' in changes) showFocusMark();
+  else if ('aperture' in changes) offerFocus();
   return () => {
+    if (picking === 'focus') pick(null);
     activeTemplate = before.template;
     change({ ...before.settings, template: before.settings.template ?? null });
     drawTemplates();
+    if (!blurs()) focusOffered = false;   // back at As shot: it may ask again
   };
+}
+
+/** For an answer that blurs the background: put the focus somewhere else by hand. */
+function moveFocusButton() {
+  const b = el('button', 'link-button', 'Move focus');
+  b.type = 'button';
+  b.title = 'Then click what should stay sharp (F)';
+  b.addEventListener('click', () => { if (picking !== 'focus') pick('focus'); });
+  return b;
 }
 
 function suggestionCard(sg, turn) {
@@ -592,8 +608,11 @@ function suggestionCard(sg, turn) {
   card.append(h);
   if (sg.why) card.append(el('p', '', sg.why));
   card.append(changeChips(sg.changes));
+  const move = 'aperture' in sg.changes || 'focus_x' in sg.changes ? moveFocusButton() : null;
+  if (move) { move.hidden = true; card.append(move); }
   let undo = null;
   apply.addEventListener('click', () => {
+    if (move) move.hidden = !!undo;
     if (undo) { undo(); undo = null; apply.textContent = 'Apply'; card.classList.remove('applied'); return; }
     // One suggestion at a time: undo another one applied from this answer first.
     turn.querySelector('.ai-suggestion.applied button')?.click();
@@ -682,8 +701,10 @@ async function askAi(mode) {
     if (undo) {
       const b = el('button', 'link-button', 'Undo');
       b.type = 'button';
-      b.addEventListener('click', () => { undo(); b.remove(); });
+      const move = 'aperture' in r.changes || 'focus_x' in r.changes ? moveFocusButton() : null;
+      b.addEventListener('click', () => { undo(); b.remove(); move?.remove(); });
       meta.append(b);
+      if (move) meta.append(move);
     }
     if (saved) meta.append(el('span', '', `Saved as the template “${saved.name}”`));
     meta.append(el('span', '', [r.agent, r.effort].filter(Boolean).join(' · ')));
@@ -727,6 +748,39 @@ function pick(what) {
     : 'Click what should stay sharp (Esc to stop)';
 }
 
+/** True while the Aperture blurs anything (it's wider than the shot's own). */
+function blurs() {
+  const n = APERTURES[Math.round(resolve(settings).aperture)];
+  return n > 0 && !(shotAperture && n >= shotAperture);
+}
+
+/**
+ * The background just started to blur: ask what should stay sharp, unless a focus point was already chosen. Once: after
+ * Esc it doesn't ask again until the Aperture has been back at As shot.
+ */
+let focusOffered = false;
+function offerFocus() {
+  if (!blurs()) {
+    if (focusOffered && picking === 'focus') pick(null);
+    focusOffered = false;
+    return;
+  }
+  const chosen = settings.focus_x !== DEFAULTS.focus_x || settings.focus_y !== DEFAULTS.focus_y;
+  if (chosen || focusOffered || picking) return;
+  focusOffered = true;
+  pick('focus');
+}
+document.getElementById('s-aperture')?.addEventListener('change', offerFocus);
+amount.addEventListener('change', offerFocus);
+
+/** Shows the ring around what's sharp for a moment (it's also there while the pointer is on the photo). */
+let focusTimer = 0;
+function showFocusMark() {
+  focusMark.classList.add('show');
+  clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => focusMark.classList.remove('show'), 2500);
+}
+
 function sampleAt(fx, fy) {
   // The photo's own colour there (before any white balance): a 5×5 average of the preview.
   const x = Math.round(fx * preview.width), y = Math.round(fy * preview.height);
@@ -759,6 +813,7 @@ function pickAt(e) {
   } else {
     if (!(APERTURES[Math.round(resolve(settings).aperture)] > 0)) toast('Now open the Aperture (f/2.8, f/1.4…) to blur what\'s away from it.');
     change({ focus_x: fx, focus_y: fy });
+    showFocusMark();
   }
   pick(null);
 }

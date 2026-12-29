@@ -153,6 +153,23 @@ button.active { background: #3a3d44; border-color: var(--accent); }
 .stage.zoomed .picture { box-shadow: none; }
 .stage.pixels canvas { image-rendering: pixelated; }
 .stage.picking, .stage.picking.zoomed { cursor: crosshair; }
+.stage-hint {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; pointer-events: none;
+  padding: 6px 14px; border-radius: 16px; background: rgba(28, 29, 32, 0.88); font-size: 13px; white-space: nowrap;
+}
+/* The ring = what the Aperture keeps sharp; its cross = the focus point. */
+.focus-mark {
+  position: absolute; transform: translate(-50%, -50%); z-index: 1; pointer-events: none; border-radius: 50%;
+  border: 1.5px dashed rgba(255, 255, 255, 0.75); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); opacity: 0; transition: opacity 0.2s;
+}
+.focus-mark::before, .focus-mark::after {
+  content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  background: #fff; box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
+}
+.focus-mark::before { width: 15px; height: 1.5px; }
+.focus-mark::after { width: 1.5px; height: 15px; }
+.stage:hover .focus-mark, .stage.picking .focus-mark, .focus-mark.show { opacity: 1; }
+.stage-hint[hidden], .focus-mark[hidden] { display: none; }
 .loading { position: absolute; }
 .nav-arrow {
   position: absolute; top: 50%; transform: translateY(-50%); z-index: 1;
@@ -275,6 +292,7 @@ button.active { background: #3a3d44; border-color: var(--accent); }
 .ai-suggestion h4 span { flex: 1; }
 .ai-suggestion h4 button { padding: 2px 9px; font-size: 11.5px; }
 .ai-suggestion p { margin: 0 0 5px; color: var(--muted); line-height: 1.4; }
+.ai-suggestion .link-button { font-size: 12px; padding: 0; }
 .ai-suggestion.applied { border-color: var(--accent); }
 
 /* Batch import/export (library.js region batch): a plan, from AI or by hand, checked before it runs */

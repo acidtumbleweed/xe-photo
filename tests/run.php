@@ -296,8 +296,8 @@ final class FakeAgent
 
 $jpegB64 = base64_encode("\xFF\xD8\xFF\xD9");
 check('AI: every task needs only abilities xe-agent knows', array_diff(array_merge(...array_column(Ai::TASKS, 'needs')), ['vision', 'schema']) === []);
-check('AI: every setting it may move is explained, none set by a tool',
-    array_keys(Ai::Settings()) === array_keys(Ai::MEANING) && !isset(Ai::Settings()['wb_r']) && !isset(Ai::Settings()['focus_x']));
+check('AI: every setting it may move is explained; of those a tool sets, only the focus point',
+    array_keys(Ai::Settings()) === array_keys(Ai::MEANING) && !isset(Ai::Settings()['wb_r']) && isset(Ai::Settings()['focus_x'], Ai::Settings()['focus_y']));
 $required = function (array $schema) use (&$required): bool {
     if (($schema['type'] ?? '') === 'object' && array_keys($schema['properties']) != $schema['required'])
         return false;
@@ -311,6 +311,10 @@ check('AI: the answer formats have no optional fields', $required(Ai::EditSchema
 $c = Ai::CleanChanges([['setting' => 'exposure', 'value' => 9], ['setting' => 'contrast', 'value' => 12.4], ['setting' => 'wb_r', 'value' => 2],
     ['setting' => 'nope', 'value' => 1], ['setting' => 'saturation', 'value' => 'lots'], ['setting' => 'exposure', 'value' => 0.333]]);
 check('AI changes: in range, on the slider\'s step, no unknown or tool-set settings', $c === ['exposure' => 0.35, 'contrast' => 12.0] || $c == ['exposure' => 0.35, 'contrast' => 12], json_encode($c));
+
+$c = Ai::CleanChanges([['setting' => 'aperture', 'value' => 4], ['setting' => 'focus_x', 'value' => 0.51234], ['setting' => 'focus_y', 'value' => 1.2]]);
+check('AI changes: a focus point goes with the aperture, inside the frame', $c == ['aperture' => 4, 'focus_x' => 0.5123, 'focus_y' => 1], json_encode($c));
+check('AI changes: half a focus point is none', Ai::CleanChanges([['setting' => 'aperture', 'value' => 4], ['setting' => 'focus_x', 'value' => 0.2]]) == ['aperture' => 4]);
 
 $none = new Ai(fn() => null);
 check('AI state without xe-agent says how to get it', $none->State()['running'] === false && str_contains($none->State()['message'], 'xe-market'));

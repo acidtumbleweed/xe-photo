@@ -106,6 +106,38 @@ check('Exif::Info camera', ($info['Camera'] ?? '') === 'Testcam X100', json_enco
 check('Exif::Info exposure', ($info['Shutter'] ?? '') === '1/250 s' && ($info['Aperture'] ?? '') === 'f/2.8' && ($info['ISO'] ?? '') === '400' && ($info['Focal length'] ?? '') === '35 mm', json_encode($info));
 check('Exif::Info taken', ($info['Taken'] ?? '') === '4 Dec 2026, 10:30', json_encode($info));
 
+// How the exposure was set: a TIFF-shaped file with only those tags.
+$tags = function (int $mode, int $metering, int $flash, int $bias) use ($tmp): array {
+    $entry = fn(int $tag, int $type, string $value) => pack('vvV', $tag, $type, 1) . str_pad($value, 4, "\0");
+    file_put_contents("$tmp/tags.tif", "II*\0" . pack('V', 8) . pack('v', 1) . $entry(0x8769, 4, pack('V', 26)) . pack('V', 0)
+        . pack('v', 4) . $entry(0x8822, 3, pack('v', $mode)) . $entry(0x9204, 10, pack('V', 80)) . $entry(0x9207, 3, pack('v', $metering))
+        . $entry(0x9209, 3, pack('v', $flash)) . pack('V', 0) . pack('VV', $bias, 3));
+    return Exif::Info("$tmp/tags.tif");
+};
+$info = $tags(3, 3, 0x10, -2);
+check('Exif::Info mode, compensation, metering, flash', $info == ['Mode' => 'Aperture priority', 'Exposure compensation' => '-0.7 EV', 'Metering' => 'Spot', 'Flash' => 'Didn\'t fire'], json_encode($info));
+$info = $tags(0, 255, 0x20, 0);
+check('Exif::Info leaves out an unknown mode or metering, and the flash of a camera without one', $info == ['Exposure compensation' => '0 EV'], json_encode($info));
+check('Exif::Info flash fired', ($tags(1, 5, 0x19, 1)['Flash'] ?? '') === 'Fired');
+
+// A RAW file PHP can't read: a stand-in raw-identify (its real output) fills in the details.
+mkdir("$tmp/bin");
+file_put_contents("$tmp/bin/raw-identify", <<<'SH'
+#!/bin/sh
+printf 'Timestamp: Fri Dec  4 10:30:00 2026\nCamera: Olympus TESTCAM ID: 0x0\n\nEXIF:\n\tLensMake: \n\tLens: 85mm F1.8 Test\n\nMakernotes:\n\tMeteringMode: 261\n\tExposureProgram: 3\n\tLens: \n\n'
+printf 'ISO speed: 800\nShutter: 1/30.0 sec\nAperture: f/5.6\nFocal length: 85.0 mm\n'
+SH);
+chmod("$tmp/bin/raw-identify", 0755);
+file_put_contents("$tmp/unread.orf", 'IIRO');
+$path = (string)getenv('PATH');
+putenv("PATH=$tmp/bin:$path");
+$info = Exif::Details(['path' => "$tmp/unread.orf", 'raw' => true]);
+check('Exif::Details: raw-identify fills in what PHP can\'t read, without the maker\'s own codes', $info == ['Camera' => 'Olympus TESTCAM', 'Lens' => '85mm F1.8 Test',
+    'Aperture' => 'f/5.6', 'Shutter' => '1/30 s', 'ISO' => '800', 'Focal length' => '85 mm', 'Taken' => '4 Dec 2026, 10:30'], json_encode($info));
+check('Exif::Details: only for RAW files', Exif::Details(['path' => "$tmp/unread.orf", 'raw' => false]) === []);
+putenv("PATH=$path");
+check('raw-identify: an unknown date, lens or aperture is left out', Raw::Identified("Timestamp: Thu Jan  1 00:00:00 1970\n\tLens: \nAperture: f/0.0\n") === []);
+
 $edited = Fixtures::Jpeg(Fixtures::Picture(300, 200));
 $carried = Exif::Carry($photos[1]['path'], $edited);
 file_put_contents("$tmp/carried.jpg", $carried);
@@ -264,8 +296,8 @@ final class FakeAgent
 
 $jpegB64 = base64_encode("\xFF\xD8\xFF\xD9");
 check('AI: every task needs only abilities xe-agent knows', array_diff(array_merge(...array_column(Ai::TASKS, 'needs')), ['vision', 'schema']) === []);
-check('AI: every setting it may move is explained, none set by a tool',
-    array_keys(Ai::Settings()) === array_keys(Ai::MEANING) && !isset(Ai::Settings()['wb_r']) && !isset(Ai::Settings()['focus_x']));
+check('AI: every setting it may move is explained; of those a tool sets, only the focus point',
+    array_keys(Ai::Settings()) === array_keys(Ai::MEANING) && !isset(Ai::Settings()['wb_r']) && isset(Ai::Settings()['focus_x'], Ai::Settings()['focus_y']));
 $required = function (array $schema) use (&$required): bool {
     if (($schema['type'] ?? '') === 'object' && array_keys($schema['properties']) != $schema['required'])
         return false;
@@ -274,11 +306,15 @@ $required = function (array $schema) use (&$required): bool {
             return false;
     return true;
 };
-check('AI: the answer formats have no optional fields', $required(Ai::EditSchema()) && $required(Ai::PlanSchema()));
+check('AI: the answer formats have no optional fields', $required(Ai::EditSchema()) && $required(Ai::FeedbackSchema()) && $required(Ai::PlanSchema()));
 
 $c = Ai::CleanChanges([['setting' => 'exposure', 'value' => 9], ['setting' => 'contrast', 'value' => 12.4], ['setting' => 'wb_r', 'value' => 2],
     ['setting' => 'nope', 'value' => 1], ['setting' => 'saturation', 'value' => 'lots'], ['setting' => 'exposure', 'value' => 0.333]]);
 check('AI changes: in range, on the slider\'s step, no unknown or tool-set settings', $c === ['exposure' => 0.35, 'contrast' => 12.0] || $c == ['exposure' => 0.35, 'contrast' => 12], json_encode($c));
+
+$c = Ai::CleanChanges([['setting' => 'aperture', 'value' => 4], ['setting' => 'focus_x', 'value' => 0.51234], ['setting' => 'focus_y', 'value' => 1.2]]);
+check('AI changes: a focus point goes with the aperture, inside the frame', $c == ['aperture' => 4, 'focus_x' => 0.5123, 'focus_y' => 1], json_encode($c));
+check('AI changes: half a focus point is none', Ai::CleanChanges([['setting' => 'aperture', 'value' => 4], ['setting' => 'focus_x', 'value' => 0.2]]) == ['aperture' => 4]);
 
 $none = new Ai(fn() => null);
 check('AI state without xe-agent says how to get it', $none->State()['running'] === false && str_contains($none->State()['message'], 'xe-market'));
@@ -320,6 +356,29 @@ foreach (['rejected' => 403, 'not_confirmed' => 408, 'no_capacity' => 429, 'pend
     try { $ai->Edit('edit', 'warmer', [], $jpegB64); $err = null; } catch (AiError $e) { $err = $e; }
     check("AI: xe-agent's $type comes back as $status with a message for the person", $err !== null && $err->status === $status && $err->type === $type && $err->getMessage() !== 'x');
 }
+$agent->answer = ['data' => [
+    'reply' => ' Lovely light. ', 'strengths' => ['The low sun shapes the face.', ' ', 7],
+    'improvements' => [['title' => 'Busy edge', 'advice' => 'Step left to lose the bin.'], ['title' => 'Nothing said', 'advice' => ''], 'junk'],
+    'next_time' => 'Wait for the glance.', 'changes' => [['setting' => 'exposure', 'value' => 1]],
+    'suggestions' => [['title' => 'Calmer sky', 'why' => 'Keeps the eye on the face.', 'changes' => [['setting' => 'highlights', 'value' => -400]]]],
+], 'effort' => 'medium', 'agent' => 'Opus', 'stop' => 'end'];
+$agent->asked = [];
+$r = $ai->Feedback('', ['exposure' => 0.5], $jpegB64, ['Shutter' => '1/15'], [['ask' => 'brighter', 'reply' => 'Done.']]);
+$asked = $agent->asked[0];
+check('AI feedback: its own task and format; the earlier turn, then the picture with its settings and camera, no words needed',
+    $asked['task'] === 'photo-feedback' && $asked['opts']['schema'] === Ai::FeedbackSchema() && count($asked['prompt']) === 3
+    && $asked['prompt'][2]['content'][0]['data'] === $jpegB64 && str_contains($asked['prompt'][2]['content'][1]['text'], '"exposure":0.5')
+    && str_contains($asked['prompt'][2]['content'][1]['text'], '1/15'));
+check('AI feedback: empty points dropped, edits only as suggestions (in range), never changes',
+    $r['reply'] === 'Lovely light.' && $r['strengths'] === ['The low sun shapes the face.']
+    && $r['improvements'] === [['title' => 'Busy edge', 'advice' => 'Step left to lose the bin.']] && $r['next_time'] === 'Wait for the glance.'
+    && $r['suggestions'][0]['changes'] == ['highlights' => -100] && !isset($r['changes']) && $r['agent'] === 'Opus', json_encode($r));
+$ai->Feedback('Is the horizon too high?', [], $jpegB64);
+check('AI feedback: a question goes along, and into the approval window', str_contains($agent->asked[1]['prompt'][0]['content'][1]['text'], 'Is the horizon too high?')
+    && str_contains($agent->asked[1]['opts']['summary'], 'Is the horizon too high?'));
+try { $ai->Feedback('', [], ''); $ok = false; } catch (InvalidArgumentException) { $ok = true; }
+check('AI feedback needs the photo', $ok);
+
 $agent->answer = ['data' => null, 'stop' => 'refusal', 'text' => ''];
 try { $ai->Edit('edit', 'warmer', [], $jpegB64); $msg = ''; } catch (RuntimeException $e) { $msg = $e->getMessage(); }
 check('AI: a refusal says so', str_contains($msg, 'wouldn\'t'));

@@ -34,11 +34,13 @@ templates). README.md has the map of the code.
   serves it; the editor adds `RAW_BASELINE` EV (decoders are ~1.5–2 stops under the camera's JPEG). No decoder =
   the camera preview + `INSTALL_HINT`.
 - **AI** = `Ai` (src/Ai.php) through xe-agent's client (lib/XeAgent.php, copied from xe-agent: keep it in step;
-  `require_once`d by Ai.php/AiError.php, not by Composer, so an old vendor/ still works). Tasks `TASKS` (photo-edit / photo-suggest need vision + schema, photo-batch schema). The agent
-  only answers in `EditSchema`/`PlanSchema` (every field required) and only moves `Settings()` (no hidden ones; a new
-  slider = a `MEANING` line); answers go through `CleanChanges`/`CleanEdit`/`CleanPlan`, and the window applies them
+  `require_once`d by Ai.php/AiError.php, not by Composer, so an old vendor/ still works). Tasks `TASKS` (photo-edit / photo-suggest / photo-feedback need vision + schema, photo-batch schema). The agent
+  only answers in `EditSchema`/`FeedbackSchema`/`PlanSchema` (every field required) and only moves `Settings()` (no hidden ones but `PLACED`: the focus point, both or neither; a new
+  slider = a `MEANING` line); answers go through `CleanChanges`/`CleanEdit`/`CleanFeedback`/`CleanPlan`, and the window applies them
   like a slider move (editor.js region ai, Undo) or fills the batch plan the person runs (library.js region batch).
-  It never writes files. xe-agent errors → `AiError` (status + a message for the person). Tests use a stand-in agent.
+  Feedback changes nothing: its edits are only suggestions with Apply. It never writes files. xe-agent errors → `AiError` (status + a message for the person). Tests use a stand-in agent.
+- **Camera details** = `Exif::Details` (PHP's EXIF reader; for RAW files it can't read, `Raw::Identify` = `raw-identify -v`):
+  the one source for the Photo info panel and what the AI is sent.
 - **Batch** (library.js): new JPEGs = photo.js `openPhoto` + `developWhole(…, {scale})` + `jpegOf`, then POST
   /api/import-jpeg (`Import::SaveJpeg`) or /api/export?dir= (`Import::Free` names); exact copies = /api/import. A
   photo that fails is reported and the rest go on.

@@ -36,7 +36,9 @@ This is the foundation. What it does now:
   - **Detail**: Clarity, Sharpening (with Radius and Masking, so skies and skin stay smooth), Noise reduction and
     Colour noise.
   - **Lens**: **Aperture**: open it up to f/0.95 and what's away from the focus point (**Set focus point**, `F`)
-    blurs as a wider lens would, from what the photo was shot at (EXIF); In focus sets how much stays sharp.
+    blurs as a wider lens would, from what the photo was shot at (EXIF). The first time it blurs, it asks you to click
+    what should stay sharp; a ring shows what does, and In focus sets how much. It can't sharpen what the camera left
+    out of focus.
     Vignette (darker or lighter corners) with Midpoint and Feather; Grain.
   - **Zoom**: scroll to zoom around the pointer, or pick Fit, 25–400% in the toolbar (− and + beside it, `+`/`-`,
     `0` = fit, `1` = 100%, `Z` or a double-click = fit ↔ 100%). Click and drag to move around a zoomed photo.
@@ -53,9 +55,17 @@ This is the foundation. What it does now:
   - In the editor, **Ask AI**: say what to change ("warmer, open up the faces") and it moves the sliders, as you
     would: Undo puts them back. Ask it to save the result as a template ("…and save it as Golden hour") and it does.
     **Suggest** asks for looks that suit this photo (it sees the photo as it looks now); each comes with Apply.
+    When it opens the aperture it also places the focus point (a face, say); **Move focus** puts it elsewhere.
+    **Feedback** talks about the photo as a photograph: what works, what to improve and what to try next time, or the
+    answer to what you ask ("is the horizon too high?"), and you can follow up. It changes nothing by itself; edits that
+    would help come with Apply.
+  - The agent also gets the camera details the file has (the same as under *Photo info*): camera, lens, focal length,
+    aperture, shutter, ISO, mode, exposure compensation, metering, flash and when it was taken. For RAW files PHP can't
+    read (CR3, RAF, ORF, RW2) they come from LibRaw's `raw-identify` (in `libraw-bin`), without the mode, compensation,
+    metering and flash.
   - In **Batch…**, say what you want ("Import all these photos as JPEGs, 75% quality, half size") and it fills in
     the plan, which you check and run.
-  - Tasks: *Edit a photo as you ask* and *Suggest edits for a photo* need an agent that sees pictures;
+  - Tasks: *Edit a photo as you ask*, *Suggest edits for a photo* and *Give feedback on a photo* need an agent that sees pictures;
     *Plan imports and exports* doesn't. xe-agent asks you first for anything costly (in its own window, where
     you can change the effort), and you choose each task's effort there.
 - **RAW** files (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG…): edited from the sensor's data, with the highlight

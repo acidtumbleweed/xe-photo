@@ -431,6 +431,7 @@ function drawTemplates() {
       activeTemplate = { name: t.name, values: t.values };
       const pct = same ? Number(amount.value) : 100;
       change({ template: { name: t.name, amount: pct, values: t.values } });
+      offerFocus();
     });
     list.append(b);
   }
@@ -509,7 +510,8 @@ drawTemplates();
 
 // endregion
 
-// region ask AI: xe-agent (the person's own agents) sees the photo as it looks now and moves the settings
+// region ask AI: xe-agent (the person's own agents) sees the photo as it looks now and moves the settings,
+// or gives feedback on it (which changes nothing)
 
 const aiSection = document.querySelector('.section.ai');
 const aiForm = document.querySelector('[data-ai-form]');
@@ -564,8 +566,10 @@ function el(tag, cls, text) {
 function changeChips(changes) {
   const box = el('div', 'ai-changes');
   for (const [k, v] of Object.entries(changes)) {
+    if (k === 'focus_y') continue;   // the focus point is one chip
     const chip = el('span');
-    chip.append(labelOf(k) + ' ', el('b', '', format(k, v)));
+    if (k === 'focus_x') chip.append(el('b', '', 'Focus point'), ' placed');
+    else chip.append(labelOf(k) + ' ', el('b', '', format(k, v)));
     box.append(chip);
   }
   return box;
@@ -575,11 +579,24 @@ function changeChips(changes) {
 function applyChanges(changes) {
   const before = { settings: { ...settings }, template: activeTemplate };
   change(changes);
+  if ('focus_x' in changes) showFocusMark();
+  else if ('aperture' in changes) offerFocus();
   return () => {
+    if (picking === 'focus') pick(null);
     activeTemplate = before.template;
     change({ ...before.settings, template: before.settings.template ?? null });
     drawTemplates();
+    if (!blurs()) focusOffered = false;   // back at As shot: it may ask again
   };
+}
+
+/** For an answer that blurs the background: put the focus somewhere else by hand. */
+function moveFocusButton() {
+  const b = el('button', 'link-button', 'Move focus');
+  b.type = 'button';
+  b.title = 'Then click what should stay sharp (F)';
+  b.addEventListener('click', () => { if (picking !== 'focus') pick('focus'); });
+  return b;
 }
 
 function suggestionCard(sg, turn) {
@@ -591,8 +608,11 @@ function suggestionCard(sg, turn) {
   card.append(h);
   if (sg.why) card.append(el('p', '', sg.why));
   card.append(changeChips(sg.changes));
+  const move = 'aperture' in sg.changes || 'focus_x' in sg.changes ? moveFocusButton() : null;
+  if (move) { move.hidden = true; card.append(move); }
   let undo = null;
   apply.addEventListener('click', () => {
+    if (move) move.hidden = !!undo;
     if (undo) { undo(); undo = null; apply.textContent = 'Apply'; card.classList.remove('applied'); return; }
     // One suggestion at a time: undo another one applied from this answer first.
     turn.querySelector('.ai-suggestion.applied button')?.click();
@@ -601,6 +621,44 @@ function suggestionCard(sg, turn) {
     card.classList.add('applied');
   });
   return card;
+}
+
+/** Feedback's parts under the reply: what works, what to improve, what to try next time (empty ones left out). */
+function feedbackPoints(r) {
+  const box = el('div', 'ai-feedback');
+  const part = (title, items) => {
+    if (!items.length) return;
+    const ul = el('ul');
+    ul.append(...items);
+    box.append(el('h4', '', title), ul);
+  };
+  part('What works', r.strengths.map((s) => el('li', '', s)));
+  part('To improve', r.improvements.map(({ title, advice }) => {
+    const li = el('li');
+    if (title) li.append(el('b', '', title), ': ');
+    li.append(advice);
+    return li;
+  }));
+  part('Next time', r.next_time ? [el('li', '', r.next_time)] : []);
+  if (r.suggestions.length) box.append(el('h4', '', 'Edits to try'));
+  return box;
+}
+
+/** What each way of asking is called in the log, and what it says without words of the person's. */
+const AI_MODES = {
+  edit: { who: 'You', ask: '', reply: 'Done.' },
+  suggest: { who: 'Suggest', ask: 'looks for this photo', reply: 'Some looks to try:' },
+  feedback: { who: 'Feedback', ask: 'on this photo', reply: '' },
+};
+
+/** An answer as a line of the conversation, so a follow-up knows what was said. */
+function aiRemember(r) {
+  const changes = Object.entries(r.changes ?? {}).map(([k, v]) => `${k}=${v}`).join(', ');
+  return r.reply + (changes ? ` [Set: ${changes}]` : '')
+    + (r.improvements?.length ? ' [To improve: ' + r.improvements.map((x) => `${x.title}: ${x.advice}`).join(' ') + ']' : '')
+    + (r.strengths?.length ? ' [What works: ' + r.strengths.join(' ') + ']' : '')
+    + (r.next_time ? ` [Next time: ${r.next_time}]` : '')
+    + (r.suggestions.length ? ' [Suggested: ' + r.suggestions.map((x) => x.title).join(', ') + ']' : '');
 }
 
 async function askAi(mode) {
@@ -613,13 +671,14 @@ async function askAi(mode) {
   aiBusy.hidden = false;
   const turn = el('div', 'ai-turn');
   const ask = el('p', 'ai-ask');
-  ask.append(el('b', '', mode === 'suggest' ? 'Suggest' : 'You'), ': ' + (prompt || 'looks for this photo'));
+  ask.append(el('b', '', AI_MODES[mode].who), ': ' + (prompt || AI_MODES[mode].ask));
   turn.append(ask);
   try {
     await flush();
-    const r = await api('/api/ai/edit', { p: path, mode, prompt, settings, image: await snapshot(), history: aiHistory });
-    turn.append(el('p', 'ai-reply', r.reply || (mode === 'suggest' ? 'Some looks to try:' : 'Done.')));
-    const changed = Object.keys(r.changes).length > 0;
+    const r = await api(mode === 'feedback' ? '/api/ai/feedback' : '/api/ai/edit', { p: path, mode, prompt, settings, image: await snapshot(), history: aiHistory });
+    turn.append(el('p', 'ai-reply', r.reply || AI_MODES[mode].reply));
+    if (mode === 'feedback') turn.append(feedbackPoints(r));
+    const changed = Object.keys(r.changes ?? {}).length > 0;
     let saved = null;
     let undo = null;
     if (changed) {
@@ -642,18 +701,19 @@ async function askAi(mode) {
     if (undo) {
       const b = el('button', 'link-button', 'Undo');
       b.type = 'button';
-      b.addEventListener('click', () => { undo(); b.remove(); });
+      const move = 'aperture' in r.changes || 'focus_x' in r.changes ? moveFocusButton() : null;
+      b.addEventListener('click', () => { undo(); b.remove(); move?.remove(); });
       meta.append(b);
+      if (move) meta.append(move);
     }
     if (saved) meta.append(el('span', '', `Saved as the template “${saved.name}”`));
     meta.append(el('span', '', [r.agent, r.effort].filter(Boolean).join(' · ')));
     turn.append(meta);
     aiHistory.push({
-      ask: (mode === 'suggest' ? 'Suggest looks. ' : '') + prompt,
-      reply: r.reply + (changed ? ' [Set: ' + Object.entries(r.changes).map(([k, v]) => `${k}=${v}`).join(', ') + ']' : '')
-        + (r.suggestions.length ? ' [Suggested: ' + r.suggestions.map((x) => x.title).join(', ') + ']' : ''),
+      ask: { edit: '', suggest: 'Suggest looks. ', feedback: 'Give me feedback on this photo. ' }[mode] + prompt,
+      reply: aiRemember(r),
     });
-    if (mode === 'edit') aiForm.prompt.value = '';
+    if (mode !== 'suggest') aiForm.prompt.value = '';
   } catch (err) {
     turn.append(el('p', 'ai-reply error', err.message));
   } finally {
@@ -666,6 +726,7 @@ async function askAi(mode) {
 
 aiForm.addEventListener('submit', (e) => { e.preventDefault(); askAi('edit'); });
 aiSection.querySelector('[data-ai-suggest]').addEventListener('click', () => askAi('suggest'));
+aiSection.querySelector('[data-ai-feedback]').addEventListener('click', () => askAi('feedback'));
 aiForm.prompt.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); askAi('edit'); }
 });
@@ -685,6 +746,39 @@ function pick(what) {
   hint.hidden = !picking;
   hint.textContent = picking === 'wb' ? 'Click something that should be white or grey (Esc to stop)'
     : 'Click what should stay sharp (Esc to stop)';
+}
+
+/** True while the Aperture blurs anything (it's wider than the shot's own). */
+function blurs() {
+  const n = APERTURES[Math.round(resolve(settings).aperture)];
+  return n > 0 && !(shotAperture && n >= shotAperture);
+}
+
+/**
+ * The background just started to blur: ask what should stay sharp, unless a focus point was already chosen. Once: after
+ * Esc it doesn't ask again until the Aperture has been back at As shot.
+ */
+let focusOffered = false;
+function offerFocus() {
+  if (!blurs()) {
+    if (focusOffered && picking === 'focus') pick(null);
+    focusOffered = false;
+    return;
+  }
+  const chosen = settings.focus_x !== DEFAULTS.focus_x || settings.focus_y !== DEFAULTS.focus_y;
+  if (chosen || focusOffered || picking) return;
+  focusOffered = true;
+  pick('focus');
+}
+document.getElementById('s-aperture')?.addEventListener('change', offerFocus);
+amount.addEventListener('change', offerFocus);
+
+/** Shows the ring around what's sharp for a moment (it's also there while the pointer is on the photo). */
+let focusTimer = 0;
+function showFocusMark() {
+  focusMark.classList.add('show');
+  clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => focusMark.classList.remove('show'), 2500);
 }
 
 function sampleAt(fx, fy) {
@@ -719,6 +813,7 @@ function pickAt(e) {
   } else {
     if (!(APERTURES[Math.round(resolve(settings).aperture)] > 0)) toast('Now open the Aperture (f/2.8, f/1.4…) to blur what\'s away from it.');
     change({ focus_x: fx, focus_y: fy });
+    showFocusMark();
   }
   pick(null);
 }

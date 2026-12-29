@@ -261,6 +261,9 @@ button.active { background: #3a3d44; border-color: var(--accent); }
 .ai-ask b { color: var(--text); font-weight: 600; }
 .ai-reply { margin: 0 0 6px; line-height: 1.45; }
 .ai-reply.error { color: #ffb3a8; }
+.ai-feedback h4 { margin: 8px 0 3px; font-size: 12.5px; font-weight: 600; }
+.ai-feedback ul { margin: 0 0 6px; padding-left: 16px; line-height: 1.45; }
+.ai-feedback li { margin: 0 0 4px; }
 .ai-changes { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 6px; }
 .ai-changes span { font-size: 11.5px; padding: 1px 7px; border-radius: 10px; background: var(--raise); color: var(--muted); font-variant-numeric: tabular-nums; }
 .ai-changes span b { color: var(--text); font-weight: 500; }

@@ -274,7 +274,7 @@ $required = function (array $schema) use (&$required): bool {
             return false;
     return true;
 };
-check('AI: the answer formats have no optional fields', $required(Ai::EditSchema()) && $required(Ai::PlanSchema()));
+check('AI: the answer formats have no optional fields', $required(Ai::EditSchema()) && $required(Ai::FeedbackSchema()) && $required(Ai::PlanSchema()));
 
 $c = Ai::CleanChanges([['setting' => 'exposure', 'value' => 9], ['setting' => 'contrast', 'value' => 12.4], ['setting' => 'wb_r', 'value' => 2],
     ['setting' => 'nope', 'value' => 1], ['setting' => 'saturation', 'value' => 'lots'], ['setting' => 'exposure', 'value' => 0.333]]);
@@ -320,6 +320,29 @@ foreach (['rejected' => 403, 'not_confirmed' => 408, 'no_capacity' => 429, 'pend
     try { $ai->Edit('edit', 'warmer', [], $jpegB64); $err = null; } catch (AiError $e) { $err = $e; }
     check("AI: xe-agent's $type comes back as $status with a message for the person", $err !== null && $err->status === $status && $err->type === $type && $err->getMessage() !== 'x');
 }
+$agent->answer = ['data' => [
+    'reply' => ' Lovely light. ', 'strengths' => ['The low sun shapes the face.', ' ', 7],
+    'improvements' => [['title' => 'Busy edge', 'advice' => 'Step left to lose the bin.'], ['title' => 'Nothing said', 'advice' => ''], 'junk'],
+    'next_time' => 'Wait for the glance.', 'changes' => [['setting' => 'exposure', 'value' => 1]],
+    'suggestions' => [['title' => 'Calmer sky', 'why' => 'Keeps the eye on the face.', 'changes' => [['setting' => 'highlights', 'value' => -400]]]],
+], 'effort' => 'medium', 'agent' => 'Opus', 'stop' => 'end'];
+$agent->asked = [];
+$r = $ai->Feedback('', ['exposure' => 0.5], $jpegB64, ['Shutter' => '1/15'], [['ask' => 'brighter', 'reply' => 'Done.']]);
+$asked = $agent->asked[0];
+check('AI feedback: its own task and format; the earlier turn, then the picture with its settings and camera, no words needed',
+    $asked['task'] === 'photo-feedback' && $asked['opts']['schema'] === Ai::FeedbackSchema() && count($asked['prompt']) === 3
+    && $asked['prompt'][2]['content'][0]['data'] === $jpegB64 && str_contains($asked['prompt'][2]['content'][1]['text'], '"exposure":0.5')
+    && str_contains($asked['prompt'][2]['content'][1]['text'], '1/15'));
+check('AI feedback: empty points dropped, edits only as suggestions (in range), never changes',
+    $r['reply'] === 'Lovely light.' && $r['strengths'] === ['The low sun shapes the face.']
+    && $r['improvements'] === [['title' => 'Busy edge', 'advice' => 'Step left to lose the bin.']] && $r['next_time'] === 'Wait for the glance.'
+    && $r['suggestions'][0]['changes'] == ['highlights' => -100] && !isset($r['changes']) && $r['agent'] === 'Opus', json_encode($r));
+$ai->Feedback('Is the horizon too high?', [], $jpegB64);
+check('AI feedback: a question goes along, and into the approval window', str_contains($agent->asked[1]['prompt'][0]['content'][1]['text'], 'Is the horizon too high?')
+    && str_contains($agent->asked[1]['opts']['summary'], 'Is the horizon too high?'));
+try { $ai->Feedback('', [], ''); $ok = false; } catch (InvalidArgumentException) { $ok = true; }
+check('AI feedback needs the photo', $ok);
+
 $agent->answer = ['data' => null, 'stop' => 'refusal', 'text' => ''];
 try { $ai->Edit('edit', 'warmer', [], $jpegB64); $msg = ''; } catch (RuntimeException $e) { $msg = $e->getMessage(); }
 check('AI: a refusal says so', str_contains($msg, 'wouldn\'t'));

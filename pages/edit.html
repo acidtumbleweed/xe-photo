@@ -43,11 +43,12 @@
             <div class="section-body">
                 <p class="ai-state" data-ai-state hidden></p>
                 <form class="ai-form" data-ai-form>
-                    <textarea name="prompt" rows="3" maxlength="2000" aria-label="What to change"
-                              placeholder="Say what to change, e.g. “warmer, open up the faces, then save it as Golden hour”"></textarea>
+                    <textarea name="prompt" rows="3" maxlength="2000" aria-label="What to change or ask"
+                              placeholder="Say what to change, e.g. “warmer, open up the faces, then save it as Golden hour”, or ask about the photo for feedback"></textarea>
                     <div class="ai-buttons">
                         <button type="submit" class="primary" data-ai-edit title="Change the photo as you say (Ctrl+Enter)">Change it</button>
                         <button type="button" data-ai-suggest title="Looks that would suit this photo: nothing changes until you pick one">Suggest</button>
+                        <button type="button" data-ai-feedback title="What works in this photo, what to improve and what to try next time (or an answer to what you ask above): nothing changes">Feedback</button>
                     </div>
                 </form>
                 <p class="ai-busy muted" data-ai-busy hidden></p>

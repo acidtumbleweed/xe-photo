@@ -9,7 +9,7 @@
  *   GET  /raw              a RAW file decoded (?size=half|full): linear 16-bit PPM for the editor's pipeline
  *   GET  /api/sources      the cards in now (the window asks every few seconds)
  *   POST /api/…            edits, templates, import, export, eject, folders, the library's place
- *   GET  /api/ai           whether xe-agent can be used; POST /api/ai/edit, /api/ai/plan ask it (src/Ai.php)
+ *   GET  /api/ai           whether xe-agent can be used; POST /api/ai/edit, …/feedback, …/plan ask it (src/Ai.php)
  *
  * It runs the same in phpxe-desktop and in a browser (php -S 127.0.0.1:8000 -t public): desktop-only parts check
  * Desktop::IsDesktop(). Every path it's given must be a photo inside a source (Sources::Inside), nothing else.
@@ -227,17 +227,18 @@ try
     if ($method === 'GET' && $path === '/api/ai')
         json_out($ai->State());
 
-    if ($method === 'POST' && $path === '/api/ai/edit')
+    if ($method === 'POST' && ($path === '/api/ai/edit' || $path === '/api/ai/feedback'))
     {
         $b = body();
         $photo = photo_at($sources, $b['p'] ?? null);
         @set_time_limit(400);   // xe-agent may ask the person first (up to 5 minutes)
         $info = array_intersect_key(Exif::Info($photo['path']), array_flip(['Camera', 'Lens', 'Focal length', 'Aperture', 'Shutter', 'ISO', 'Taken']));
         $info = ['File' => $photo['name'], 'RAW' => $photo['raw'] ? 'yes' : 'no'] + $info;
+        $about = [(string)($b['prompt'] ?? ''), is_array($b['settings'] ?? null) ? $b['settings'] : [], (string)($b['image'] ?? ''),
+            $info, is_array($b['history'] ?? null) ? $b['history'] : []];
         try
         {
-            json_out($ai->Edit((string)($b['mode'] ?? 'edit'), (string)($b['prompt'] ?? ''), is_array($b['settings'] ?? null) ? $b['settings'] : [],
-                (string)($b['image'] ?? ''), $info, is_array($b['history'] ?? null) ? $b['history'] : []));
+            json_out($path === '/api/ai/feedback' ? $ai->Feedback(...$about) : $ai->Edit((string)($b['mode'] ?? 'edit'), ...$about));
         }
         catch (AiError $e)
         {

@@ -10,10 +10,11 @@ use XeAgent\Client\XeAgentError;
 require_once __DIR__ . '/../lib/XeAgent.php';
 
 /**
- * xe-photo's AI, through xe-agent (the person's own local gateway: their agents, budgets and approvals). Three tasks:
+ * xe-photo's AI, through xe-agent (the person's own local gateway: their agents, budgets and approvals). Four tasks:
  * changing a photo from the person's words (and saving the look as a template), suggesting edits from what the agent
- * sees, and planning a batch import or export. The agent only ever answers in a set format (`EditSchema`,
- * `PlanSchema`); what it says is checked here (`CleanEdit`, `CleanPlan`) and the window applies it as if the person
+ * sees, feedback on the photo as a photograph, and planning a batch import or export. The agent only ever answers in a
+ * set format (`EditSchema`, `FeedbackSchema`, `PlanSchema`); what it says is checked here (`CleanEdit`, `CleanFeedback`,
+ * `CleanPlan`) and the window applies it as if the person
  * had moved the sliders: nothing is written by the agent itself.
  */
 final class Ai
@@ -25,6 +26,8 @@ final class Ai
          'description' => 'Sees the photo as it looks now and moves the editor\'s settings.'],
         ['name' => 'photo-suggest', 'label' => 'Suggest edits for a photo', 'effort' => 'medium', 'needs' => ['vision', 'schema'],
          'description' => 'Sees the photo and suggests looks to try; nothing changes until you pick one.'],
+        ['name' => 'photo-feedback', 'label' => 'Give feedback on a photo', 'effort' => 'medium', 'needs' => ['vision', 'schema'],
+         'description' => 'Sees the photo and says what works, what to improve and what to try next time; it changes nothing.'],
         ['name' => 'photo-batch', 'label' => 'Plan imports and exports', 'effort' => 'low', 'needs' => ['schema'],
          'description' => 'Turns what you ask into an import or export plan you check before it runs.'],
     ];
@@ -62,6 +65,7 @@ final class Ai
     public const SCOPES = ['all', 'new', 'edited', 'raw', 'jpeg'];
     public const ACTIONS = ['import', 'export', 'none'];
     public const MAX_SUGGESTIONS = 6;
+    public const MAX_POINTS = 5;
     public const MAX_PROMPT = 2000;
 
     private ?object $agent = null;
@@ -75,7 +79,7 @@ final class Ai
     public static function ForApp(string $dataDir): self
     {
         return new self(fn() => XeAgent::Connect(self::APP, 'xe-photo', self::TASKS, $dataDir . '/xe-agent.key',
-            'Edits, suggestions and batch imports/exports from your words.'));
+            'Edits, suggestions, feedback on your photos and batch imports/exports from your words.'));
     }
 
     private function Agent(): ?object
@@ -140,9 +144,43 @@ final class Ai
         $prompt = mb_substr(trim($prompt), 0, self::MAX_PROMPT);
         if ($prompt === '' && !$suggest)
             throw new \InvalidArgumentException('Say what to change.');
+        $messages = self::PhotoMessages($suggest
+            ? 'Suggest looks for this photo' . ($prompt === '' ? '.' : ", with this in mind: $prompt")
+            : "What the person asks: $prompt", $settings, $jpeg, $info, $history);
+        $data = $this->AskData($suggest ? 'photo-suggest' : 'photo-edit', $messages, [
+            'system' => self::EditSystem($suggest),
+            'schema' => self::EditSchema(),
+            'max_tokens' => 6000,
+            'summary' => $suggest ? 'Suggest edits for this photo' . ($prompt === '' ? '' : ": $prompt") : "Edit the photo: $prompt",
+        ], $meta);
+        return self::CleanEdit($data, $suggest) + $meta;
+    }
+
+    /**
+     * Feedback on the photo as a photograph (composition, light, timing, technique…), or an answer to a question about
+     * it ($prompt, may be ''). Changes nothing; what the sliders could fix comes as suggestions. Arguments as in Edit().
+     * @return array reply, strengths [text], improvements [['title', 'advice']], next_time, suggestions (as Edit's),
+     *         effort, agent, cost_usd
+     */
+    public function Feedback(string $prompt, array $settings, string $jpeg, array $info = [], array $history = []): array
+    {
+        $prompt = mb_substr(trim($prompt), 0, self::MAX_PROMPT);
+        $messages = self::PhotoMessages($prompt === '' ? 'Give the person feedback on this photo.'
+            : "The person wants feedback on this photo, and asks: $prompt", $settings, $jpeg, $info, $history);
+        $data = $this->AskData('photo-feedback', $messages, [
+            'system' => self::FeedbackSystem(),
+            'schema' => self::FeedbackSchema(),
+            'max_tokens' => 6000,
+            'summary' => 'Give feedback on this photo' . ($prompt === '' ? '' : ": $prompt"),
+        ], $meta);
+        return self::CleanFeedback($data) + $meta;
+    }
+
+    /** The conversation for a request about one photo: earlier turns, then the picture with its settings and $request. */
+    private static function PhotoMessages(string $request, array $settings, string $jpeg, array $info, array $history): array
+    {
         if ($jpeg === '' || base64_decode($jpeg, true) === false)
             throw new \InvalidArgumentException('The photo didn\'t arrive.');
-        $a = $this->Need();
         $settings = Develop::Clean($settings);
         $messages = [];
         foreach (array_slice($history, -4) as $turn)
@@ -160,25 +198,24 @@ final class Ai
                 . '%, moving ' . json_encode($settings['template']['values']) . " (at 100%; they add to the settings above).\n";
         if ($info)
             $text .= 'About the photo: ' . json_encode($info, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
-        $text .= $suggest
-            ? "\nSuggest looks for this photo" . ($prompt === '' ? '.' : ", with this in mind: $prompt")
-            : "\nWhat the person asks: $prompt";
+        $text .= "\n$request";
         $messages[] = ['role' => 'user', 'content' => [
             ['type' => 'image', 'media_type' => 'image/jpeg', 'data' => $jpeg],
             ['type' => 'text', 'text' => $text],
         ]];
-        $r = $a->Ask($suggest ? 'photo-suggest' : 'photo-edit', $messages, [
-            'system' => self::EditSystem($suggest),
-            'schema' => self::EditSchema(),
-            'max_tokens' => 6000,
-            'summary' => $suggest ? 'Suggest edits for this photo' . ($prompt === '' ? '' : ": $prompt") : "Edit the photo: $prompt",
-        ]);
+        return $messages;
+    }
+
+    /** Asks and returns the parsed answer; $meta = effort, agent, cost_usd. */
+    private function AskData(string $task, array $messages, array $opts, ?array &$meta): array
+    {
+        $r = $this->Need()->Ask($task, $messages, $opts);
         if (($r['stop'] ?? '') === 'refusal')
             throw new \RuntimeException('The agent wouldn\'t do that.');
         if (!is_array($r['data'] ?? null))
             throw new \RuntimeException(($r['stop'] ?? '') === 'max_tokens' ? 'The answer was cut short: try a higher effort.' : 'The agent\'s answer wasn\'t in the expected form.');
-        $out = self::CleanEdit($r['data'], $suggest);
-        return $out + ['effort' => (string)($r['effort'] ?? ''), 'agent' => (string)($r['agent'] ?? ''), 'cost_usd' => (float)($r['cost_usd'] ?? 0)];
+        $meta = ['effort' => (string)($r['effort'] ?? ''), 'agent' => (string)($r['agent'] ?? ''), 'cost_usd' => (float)($r['cost_usd'] ?? 0)];
+        return $r['data'];
     }
 
     /**
@@ -267,18 +304,44 @@ final class Ai
                 'reply' => ['type' => 'string'],
                 'changes' => self::ChangesSchema(),
                 'save_template' => ['type' => 'string'],
-                'suggestions' => ['type' => 'array', 'items' => [
-                    'type' => 'object',
-                    'properties' => [
-                        'title' => ['type' => 'string'],
-                        'why' => ['type' => 'string'],
-                        'changes' => self::ChangesSchema(),
-                    ],
-                    'required' => ['title', 'why', 'changes'],
-                    'additionalProperties' => false,
-                ]],
+                'suggestions' => self::SuggestionsSchema(),
             ],
             'required' => ['reply', 'changes', 'save_template', 'suggestions'],
+            'additionalProperties' => false,
+        ];
+    }
+
+    private static function SuggestionsSchema(): array
+    {
+        return ['type' => 'array', 'items' => [
+            'type' => 'object',
+            'properties' => [
+                'title' => ['type' => 'string'],
+                'why' => ['type' => 'string'],
+                'changes' => self::ChangesSchema(),
+            ],
+            'required' => ['title', 'why', 'changes'],
+            'additionalProperties' => false,
+        ]];
+    }
+
+    public static function FeedbackSchema(): array
+    {
+        return [
+            'type' => 'object',
+            'properties' => [
+                'reply' => ['type' => 'string'],
+                'strengths' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'improvements' => ['type' => 'array', 'items' => [
+                    'type' => 'object',
+                    'properties' => ['title' => ['type' => 'string'], 'advice' => ['type' => 'string']],
+                    'required' => ['title', 'advice'],
+                    'additionalProperties' => false,
+                ]],
+                'next_time' => ['type' => 'string'],
+                'suggestions' => self::SuggestionsSchema(),
+            ],
+            'required' => ['reply', 'strengths', 'improvements', 'next_time', 'suggestions'],
             'additionalProperties' => false,
         ];
     }
@@ -302,13 +365,43 @@ final class Ai
         ];
     }
 
-    private static function EditSystem(bool $suggest): string
+    /** The settings, a line each, for a system prompt. */
+    private static function SettingLines(): string
     {
         $lines = [];
         foreach (self::Settings() as $key => $s)
             $lines[] = "- $key ({$s['min']} to {$s['max']}, default {$s['default']}): {$s['meaning']}";
+        return implode("\n", $lines);
+    }
+
+    private static function FeedbackSystem(): string
+    {
+        return "You are an experienced, honest and encouraging photography teacher in xe-photo, a photo editor. The person shows "
+            . "you one of their photos, as it looks now with their edits, and wants to become a better photographer.\n\n"
+            . "Look at the picture first: what is it of, what was the person after? Then judge what matters most for this photo "
+            . "among subject and story, composition and framing, light, timing, focus and depth of field, exposure, colour, and the "
+            . "edit. Be specific: name what you see and where in the frame, never advice that would fit any photo. Don't flatter, "
+            . "and don't invent faults: a strong photo may need little. Unusual choices may be deliberate: say what they do. "
+            . "Use the camera details when they explain something (a slow shutter and blur), and don't guess those you aren't given. "
+            . "You see a reduced copy, so don't judge fine sharpness or noise from it; suggest checking at 100% if it matters. "
+            . "Tell apart what belongs to taking the photo and what to editing it.\n\n"
+            . "- reply: two or three plain sentences: your overall impression, or the answer to what they ask.\n"
+            . "- strengths: 1 to 3 things that work, a sentence each, with why.\n"
+            . "- improvements: 1 to 3, the most important first: a short `title`, and `advice` (one or two sentences: what holds the "
+            . "photo back and what to do about it).\n"
+            . "- next_time: one concrete thing to try on the next shoot, in a sentence.\n"
+            . "- suggestions: up to 2 edits that would help this photo, made only of the settings below; [] when editing isn't what it "
+            . "needs. Each has a short `title`, `why` (a sentence) and `changes`; a value is the setting's new value (not a step), "
+            . "within its range, and edits are gentle. Cropping isn't a setting: put it in improvements.\n"
+            . "When they ask something specific or follow up on earlier feedback, answer that in reply, and leave the other parts "
+            . "empty ([] or \"\") unless they add something new. Write in the person's language, without markdown or setting names in code style.\n\n"
+            . "The settings:\n" . self::SettingLines();
+    }
+
+    private static function EditSystem(bool $suggest): string
+    {
         $common = "You are the photo editor's assistant in xe-photo, a non-destructive photo editor. You see the photo as it "
-            . "looks now and its settings. You change it only through these settings:\n" . implode("\n", $lines) . "\n\n"
+            . "looks now and its settings. You change it only through these settings:\n" . self::SettingLines() . "\n\n"
             . "A value in `changes` is the setting's new value (not a step), within its range; list only the settings that change. "
             . "Edits are gentle by default: most good edits move a few settings by 5 to 30. Look at the picture: judge exposure, "
             . "white balance, contrast and what the subject is before changing anything. `reply` is one or two plain sentences "
@@ -362,10 +455,36 @@ final class Ai
         return $out;
     }
 
-    public static function CleanEdit(array $data, bool $suggest = false): array
+    private static function CleanText(mixed $v, int $max): string
+    {
+        return is_string($v) ? mb_substr(trim($v), 0, $max) : '';
+    }
+
+    /** Feedback: empty points dropped, at most MAX_POINTS of each kind; never any changes to the photo itself. */
+    public static function CleanFeedback(array $data): array
+    {
+        $list = fn(string $k) => is_array($data[$k] ?? null) ? $data[$k] : [];
+        $strengths = array_filter(array_map(fn($s) => self::CleanText($s, 400), $list('strengths')), fn($s) => $s !== '');
+        $improvements = [];
+        foreach ($list('improvements') as $i)
+        {
+            $advice = self::CleanText($i['advice'] ?? null, 600);
+            if ($advice !== '')
+                $improvements[] = ['title' => self::CleanText($i['title'] ?? null, 80), 'advice' => $advice];
+        }
+        return [
+            'reply' => self::CleanText($data['reply'] ?? null, 1500),
+            'strengths' => array_slice(array_values($strengths), 0, self::MAX_POINTS),
+            'improvements' => array_slice($improvements, 0, self::MAX_POINTS),
+            'next_time' => self::CleanText($data['next_time'] ?? null, 400),
+            'suggestions' => self::CleanSuggestions($data['suggestions'] ?? null),
+        ];
+    }
+
+    private static function CleanSuggestions(mixed $list): array
     {
         $suggestions = [];
-        foreach (is_array($data['suggestions'] ?? null) ? $data['suggestions'] : [] as $s)
+        foreach (is_array($list) ? $list : [] as $s)
         {
             if (!is_array($s))
                 continue;
@@ -377,11 +496,16 @@ final class Ai
             if (count($suggestions) >= self::MAX_SUGGESTIONS)
                 break;
         }
+        return $suggestions;
+    }
+
+    public static function CleanEdit(array $data, bool $suggest = false): array
+    {
         return [
             'reply' => mb_substr(trim((string)($data['reply'] ?? '')), 0, 1500),
             'changes' => $suggest ? [] : self::CleanChanges($data['changes'] ?? []),
             'template' => $suggest ? '' : mb_substr(trim(preg_replace('/\s+/u', ' ', (string)($data['save_template'] ?? ''))), 0, 60),
-            'suggestions' => $suggestions,
+            'suggestions' => self::CleanSuggestions($data['suggestions'] ?? null),
         ];
     }
 

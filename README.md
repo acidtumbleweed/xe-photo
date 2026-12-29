@@ -53,9 +53,12 @@ This is the foundation. What it does now:
   - In the editor, **Ask AI**: say what to change ("warmer, open up the faces") and it moves the sliders, as you
     would: Undo puts them back. Ask it to save the result as a template ("…and save it as Golden hour") and it does.
     **Suggest** asks for looks that suit this photo (it sees the photo as it looks now); each comes with Apply.
+    **Feedback** talks about the photo as a photograph: what works, what to improve and what to try next time, or the
+    answer to what you ask ("is the horizon too high?"), and you can follow up. It changes nothing by itself; edits that
+    would help come with Apply.
   - In **Batch…**, say what you want ("Import all these photos as JPEGs, 75% quality, half size") and it fills in
     the plan, which you check and run.
-  - Tasks: *Edit a photo as you ask* and *Suggest edits for a photo* need an agent that sees pictures;
+  - Tasks: *Edit a photo as you ask*, *Suggest edits for a photo* and *Give feedback on a photo* need an agent that sees pictures;
     *Plan imports and exports* doesn't. xe-agent asks you first for anything costly (in its own window, where
     you can change the effort), and you choose each task's effort there.
 - **RAW** files (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG…): edited from the sensor's data, with the highlight

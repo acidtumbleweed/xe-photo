@@ -93,6 +93,30 @@ $t4 = $previews->Thumb($photos[3]);
 [$w, $h] = getimagesize($t4);
 check('a JPEG without a stored preview is decoded whole', max($w, $h) === 480, "{$w}x{$h}");
 
+// A RAW file's sensor data can be a (lossless) JPEG wider than its preview: never taken for the preview.
+$lossless = "\xFF\xD8\xFF\xC3" . pack('n', 11) . "\x0E" . pack('nn', 3000, 4000) . "\x01\x01\x11\x00" . "\xFF\xDA" . pack('n', 8) . "\x01\x01\x00\x01\x00\x00" . str_repeat("\x55", 64) . "\xFF\xD9";
+$preview = Fixtures::Jpeg(Fixtures::Picture(300, 200));
+$found = Previews::Embedded('II*' . $lossless . 'xx' . $preview . 'yy');
+check('Embedded: lossless sensor data is passed over for the preview', $found !== null && $found['width'] === 300
+    && !Previews::Showable($lossless, 0) && Previews::Showable($preview, 0), json_encode($found) . ' ' . json_encode(@getimagesizefromstring($lossless)));
+check('Embedded: nothing when the only JPEG inside is lossless', Previews::Embedded('II*' . $lossless) === null);
+
+// A PHP whose image library has no JPEG (static builds can be PNG only): nothing is decoded, the window gets JPEGs whole.
+Previews::$jpeg = false;
+$plain = new Previews("$tmp/cache-plain");
+check('no JPEG in PHP: a JPEG\'s thumbnail is the photo itself', $plain->Thumb($photos[0]) === $photos[0]['path']);
+$rawThumb = $plain->Thumb($photos[2]);
+check('no JPEG in PHP: a RAW file\'s thumbnail is its embedded preview, whole', getimagesize($rawThumb)[0] === 1600 && str_ends_with($rawThumb, '.whole.jpg'));
+$rawLarge = $plain->Large($photos[2]);
+check('no JPEG in PHP: and so is its large preview', $rawLarge !== null && getimagesize($rawLarge)[0] === 1600);
+$turned = Previews::Turned(Fixtures::Jpeg(Fixtures::Picture(40, 30)), 6);
+file_put_contents("$tmp/turned.jpg", $turned);
+check('Turned: the JPEG says which way up it is, and is still the same picture', Previews::Orientation("$tmp/turned.jpg") === 6 && getimagesize("$tmp/turned.jpg")[0] === 40
+    && substr_count($turned, "Exif\0\0") === 1 && !str_contains(substr($turned, 0, 64), 'JFIF'));
+check('Turned: what isn\'t a JPEG is left alone', Previews::Turned('nope', 6) === 'nope');
+Previews::$jpeg = null;
+check('this PHP has JPEG (the fallback above is for ones that don\'t)', Previews::CanJpeg());
+
 $bytes = file_get_contents($photos[0]['path']);
 $e = Previews::Embedded($bytes, 2);
 check('Embedded: the 1200 px preview after the photo, not the photo', $e !== null && $e['width'] === 1200, json_encode($e));

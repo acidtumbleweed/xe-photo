@@ -15,12 +15,67 @@ final class Previews
 
     public function __construct(private string $cacheDir) {}
 
+    /** Set by tests: whether to act as a PHP whose GD has JPEG (null = ask it). */
+    public static ?bool $jpeg = null;
+
+    /**
+     * Whether this PHP's image library reads and writes JPEG. A static PHP can be built with PNG only (the Windows
+     * runtimes were): then nothing here is decoded or resized, and the window is handed JPEGs as they are.
+     */
+    public static function CanJpeg(): bool
+    {
+        return self::$jpeg ?? (function_exists('imagecreatefromjpeg') && function_exists('imagejpeg'));
+    }
+
+    /**
+     * $jpeg saying which way up it is: an EXIF block with only Orientation = $o right after its start (any JFIF or
+     * EXIF header it had goes). The window turns it when it draws it; no pixel is touched.
+     */
+    public static function Turned(string $jpeg, int $o): string
+    {
+        if (!str_starts_with($jpeg, "\xFF\xD8") || $o < 1 || $o > 8)
+            return $jpeg;
+        $rest = substr($jpeg, 2);
+        while (strlen($rest) > 4 && $rest[0] === "\xFF" && in_array(ord($rest[1]), [0xE0, 0xE1], true))
+            $rest = substr($rest, 2 + ((ord($rest[2]) << 8) | ord($rest[3])));
+        // TIFF, little-endian: one directory at 8 with one entry (0x0112 Orientation, a short), no next directory.
+        $tiff = "II*\0" . pack('V', 8) . pack('v', 1) . pack('vvVvv', 0x0112, 3, 1, $o, 0) . pack('V', 0);
+        $body = "Exif\0\0" . $tiff;
+        return "\xFF\xD8\xFF\xE1" . pack('n', 2 + strlen($body)) . $body . $rest;
+    }
+
+    /**
+     * Without JPEG in this PHP: a RAW file's embedded preview as it is (told which way up), in the cache; any other
+     * photo itself, which the window can show. Null when a RAW file has no preview inside.
+     */
+    private function Untouched(array $photo, string $file): ?string
+    {
+        if (!$photo['raw'])
+            return $photo['path'];
+        if (is_file($file))
+            return $file;
+        $bytes = (string)file_get_contents($photo['path']);
+        $best = self::Embedded($bytes, 0);
+        if ($best === null)
+            return null;
+        $jpeg = self::Turned(substr($bytes, $best['offset'], $best['length']), max(1, self::Orientation($photo['path'])));
+        @mkdir(dirname($file), 0775, true);
+        $tmp = $file . '.' . getmypid() . '.tmp';
+        file_put_contents($tmp, $jpeg);
+        rename($tmp, $file);
+        return $file;
+    }
+
     /** The thumbnail's file (made the first time). */
     public function Thumb(array $photo): string
     {
         $file = $this->cacheDir . '/thumbs/' . $photo['key'] . '.jpg';
         if (is_file($file))
             return $file;
+        // No JPEG here: the preview or the photo as it is (another name, so a real thumbnail is made once it can be).
+        if (!self::CanJpeg())
+            return $this->Untouched($photo, $this->cacheDir . '/thumbs/' . $photo['key'] . '.whole.jpg')
+                ?? throw new \RuntimeException("Can't read {$photo['name']}.");
         $bytes = (string)file_get_contents($photo['path']);
         $im = null;
         $best = self::Embedded($bytes, $photo['raw'] ? 0 : 2);
@@ -57,6 +112,8 @@ final class Previews
             rename($file . '.tmp', $file);
             return $file;
         }
+        if (!self::CanJpeg())
+            return $this->Untouched($photo, $file);
         $im = @imagecreatefromstring($jpeg);
         if (!$im)
             return null;
@@ -80,7 +137,8 @@ final class Previews
             if ($length !== null)
             {
                 $info = @getimagesizefromstring(substr($bytes, $pos, min($length, 1 << 20)));
-                if ($info && $info[2] === IMAGETYPE_JPEG && ($best === null || $info[0] > $best['width']))
+                // Only a picture anything can show: a RAW file's sensor data is a JPEG too (lossless), and can be the widest.
+                if ($info && $info[2] === IMAGETYPE_JPEG && self::Showable($bytes, $pos) && ($best === null || $info[0] > $best['width']))
                     $best = ['offset' => $pos, 'length' => $length, 'width' => $info[0], 'height' => $info[1]];
                 // A thumbnail inside this one's EXIF is smaller: skip past the whole JPEG.
                 $pos += $length;
@@ -89,6 +147,26 @@ final class Previews
                 $pos += 3;
         }
         return $best;
+    }
+
+    /**
+     * Whether the JPEG at $start is a kind browsers and image libraries decode: baseline or progressive (its frame
+     * header is SOF0, SOF1 or SOF2). Lossless ones (SOF3: what Canon's CR2 keeps its sensor data in) and the rest aren't.
+     */
+    public static function Showable(string $bytes, int $start): bool
+    {
+        $n = strlen($bytes);
+        $p = $start + 2;
+        while ($p + 4 <= $n && $bytes[$p] === "\xFF")
+        {
+            $marker = ord($bytes[$p + 1]);
+            if ($marker >= 0xC0 && $marker <= 0xCF && !in_array($marker, [0xC4, 0xC8, 0xCC], true))
+                return $marker <= 0xC2;
+            if ($marker === 0xDA || $marker === 0xD9)
+                return false;
+            $p += 2 + ((ord($bytes[$p + 2]) << 8) | ord($bytes[$p + 3]));
+        }
+        return false;
     }
 
     /**

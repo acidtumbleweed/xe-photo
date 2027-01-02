@@ -20,7 +20,8 @@ final class Photos
             return $out;
         $it = new \RecursiveIteratorIterator(
             new \RecursiveCallbackFilterIterator(
-                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::CURRENT_AS_FILEINFO),
+                // UNIX_PATHS: forward slashes on Windows too, as every path here has (Sources::Slashes).
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::CURRENT_AS_FILEINFO | \FilesystemIterator::UNIX_PATHS),
                 // Hidden files and folders (.Trashes, macOS's ._ copies) are never photos.
                 fn(\SplFileInfo $f) => !str_starts_with($f->getFilename(), '.')
             ),

@@ -532,9 +532,9 @@ final class Ai
         $format = $action === 'export' ? 'jpeg' : $pick('format', self::FORMATS, 'original');
         $num = fn(string $k, int $default) => is_numeric($data[$k] ?? null) ? (int)round((float)$data[$k]) : $default;
         $folder = $action === 'export' ? trim((string)($data['folder'] ?? '')) : '';
-        if ($folder !== '' && str_starts_with($folder, '~/'))
-            $folder = rtrim((string)getenv('HOME'), '/') . substr($folder, 1);
-        if ($folder !== '' && !str_starts_with($folder, '/'))
+        if ($folder !== '' && (str_starts_with($folder, '~/') || str_starts_with($folder, '~\\')))
+            $folder = Sources::Home() . '/' . substr($folder, 2);
+        if ($folder !== '' && !Sources::IsAbsolute($folder))
             $folder = '';
         return [
             'reply' => mb_substr(trim((string)($data['reply'] ?? '')), 0, 1000),

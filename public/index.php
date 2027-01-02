@@ -40,8 +40,10 @@ $cacheDir = $desktop ? Desktop::CacheDir() : __DIR__ . '/../storage/cache';
 @mkdir($cacheDir, 0775, true);
 
 $store = new Store($dataDir . '/xe-photo.sqlite');
-$library = getenv('XEPHOTO_LIBRARY') ?: rtrim((string)getenv('HOME'), '/') . '/Pictures/xe-photo';
-$sources = new Sources($store, Sources::DefaultMediaRoots(), $library);
+$library = getenv('XEPHOTO_LIBRARY') ?: Sources::Home() . '/Pictures/xe-photo';
+$sources = new Sources($store, Sources::DefaultMediaRoots(), Sources::Slashes($library), Sources::DefaultDrives());
+// Where a RAW decoder can be put by hand (Windows has no package for one): found before the PATH.
+Raw::$tools = [Sources::Slashes($dataDir) . '/tools'];
 $previews = new Previews($cacheDir);
 $raw = new Raw($cacheDir);
 $templates = new Templates($store);
@@ -158,7 +160,7 @@ try
         $b = body();
         $photo = photo_at($sources, $b['p'] ?? null);
         if ($photo['raw'] && Raw::Decoder() === null)
-            json_out(['error' => Raw::INSTALL_HINT], 400);
+            json_out(['error' => Raw::Hint()], 400);
         $store->SaveEdits($photo['key'], $photo['path'], is_array($b['settings'] ?? null) ? $b['settings'] : null);
         json_out(['ok' => true, 'settings' => $store->Edits($photo['key'])]);
     }
@@ -189,16 +191,16 @@ try
         $photo = photo_at($sources, $_GET['p'] ?? null);
         // ?to= a file (the editor's Save dialog), or ?dir= a folder (a batch: <name>.jpg, -2… beside others).
         $batch = isset($_GET['dir']);
-        $to = $batch ? rtrim((string)$_GET['dir'], '/') . '/x.jpg' : (string)($_GET['to'] ?? '');
+        $to = $batch ? rtrim((string)$_GET['dir'], '/\\') . '/x.jpg' : (string)($_GET['to'] ?? '');
         if (!preg_match('/\.jpe?g$/i', $to))
             json_out(['error' => 'Export to a .jpg file.'], 400);
         if ($batch && !is_dir(dirname($to)))
             @mkdir(dirname($to), 0775, true);
-        $dir = realpath(dirname($to));
+        $dir = Sources::Real(dirname($to));
         if ($dir === false || !is_dir($dir) || !is_writable($dir))
             json_out(['error' => 'Can\'t write in ' . dirname($to) . '.'], 400);
         $to = $batch ? Import::Free($dir, pathinfo($photo['name'], PATHINFO_FILENAME), 'jpg') : $dir . '/' . basename($to);
-        if (realpath($to) === $photo['path'])
+        if (Sources::Real($to) === $photo['path'])
             json_out(['error' => 'That\'s the original: export to a new file, so it stays as it was.'], 400);
         $jpeg = (string)file_get_contents('php://input');
         $info = @getimagesizefromstring($jpeg);
@@ -309,6 +311,7 @@ $sidebar = function (array $current) use ($sources): array {
         $s['url'] = link_to('/', ['source' => $s['id']]);
         $s['active'] = $s['id'] === $current['id'];
         $s['card'] = $s['kind'] === 'card';
+        $s['eject'] = $s['card'] && Card::CanEject();
         $s['removable'] = $s['kind'] === 'folder';
         $s['missing'] = (bool)($s['missing'] ?? false);
     }
@@ -397,7 +400,7 @@ if ($method === 'GET' && $path === '/edit')
             'raw' => $photo['raw'],
             // A RAW file is edited from its sensor data when there's a decoder; else only its preview is shown.
             'editable' => !$photo['raw'] || $decoder !== null,
-            'rawHint' => $photo['raw'] && $decoder === null ? Raw::INSTALL_HINT : '',
+            'rawHint' => $photo['raw'] && $decoder === null ? Raw::Hint() : '',
             'rawData' => $decoder === null ? '' : link_to('/raw', ['p' => $photo['path'], 'k' => $photo['key']]),
             'aperture' => preg_match('~^f/([\d.]+)$~', $exif['Aperture'] ?? '', $m) ? (float)$m[1] : 0,
             'image' => link_to('/image', ['p' => $photo['path'], 'k' => $photo['key']]),

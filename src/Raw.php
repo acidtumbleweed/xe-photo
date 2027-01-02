@@ -30,7 +30,7 @@ final class Raw
         if ($forced === 'none')
             return null;
         if ($forced)
-            return is_file($forced) && is_executable($forced) ? ['kind' => 'dcraw', 'path' => $forced] : null;
+            return is_file($forced) && (is_executable($forced) || PHP_OS_FAMILY === 'Windows') ? ['kind' => 'dcraw', 'path' => $forced] : null;
         foreach (['dcraw_emu', 'dcraw'] as $name)
             if ($path = self::Which($name))
                 return ['kind' => $name, 'path' => $path];
@@ -39,6 +39,19 @@ final class Raw
 
     /** What to install when there's no decoder (shown in the editor). */
     public const INSTALL_HINT = 'Install LibRaw\'s tools to edit RAW files: on Ubuntu or Debian, sudo apt install libraw-bin (then open the photo again).';
+    public const INSTALL_HINT_WINDOWS = 'To edit RAW files, download LibRaw for Windows from libraw.org and copy what\'s in its bin folder (dcraw_emu.exe and the files beside it) into %s (then open the photo again).';
+
+    /** Folders searched for the decoder before the PATH: the app's own tools folder (set by public/index.php). */
+    public static array $tools = [];
+
+    /** What to install when there's no decoder, for this system. */
+    public static function Hint(?bool $windows = null): string
+    {
+        if (!($windows ?? PHP_OS_FAMILY === 'Windows'))
+            return self::INSTALL_HINT;
+        $folder = self::$tools[0] ?? 'a folder on your PATH';
+        return sprintf(self::INSTALL_HINT_WINDOWS, $windows === null ? str_replace('/', '\\', $folder) : $folder);
+    }
 
     /** The argv that writes $path's image to stdout. */
     public static function Argv(array $decoder, string $path, bool $half): array
@@ -55,7 +68,7 @@ final class Raw
     /** The decoded PPM (made the first time), or throws with what went wrong. */
     public function Decoded(array $photo, bool $half): string
     {
-        $decoder = self::Decoder() ?? throw new \RuntimeException(self::INSTALL_HINT);
+        $decoder = self::Decoder() ?? throw new \RuntimeException(self::Hint());
         $file = $this->cacheDir . '/raw/' . $photo['key'] . ($half ? '-half' : '-full') . '.ppm';
         if (is_file($file))
         {
@@ -151,19 +164,43 @@ final class Raw
 
     private static function Which(string $name): ?string
     {
-        foreach (explode(':', (string)getenv('PATH') ?: '/usr/local/bin:/usr/bin:/bin') as $dir)
-            if ($dir !== '' && is_file("$dir/$name") && is_executable("$dir/$name"))
-                return "$dir/$name";
-        foreach (['/usr/bin', '/usr/local/bin'] as $dir)
-            if (is_file("$dir/$name") && is_executable("$dir/$name"))
-                return "$dir/$name";
+        return self::Find($name, [...self::$tools, ...explode(PATH_SEPARATOR, (string)getenv('PATH')), '/usr/bin', '/usr/local/bin']);
+    }
+
+    /** $name in the first of $dirs that has it: as it is, or (Windows) with .exe, where every .exe can be run. */
+    public static function Find(string $name, array $dirs, ?bool $windows = null): ?string
+    {
+        $windows ??= PHP_OS_FAMILY === 'Windows';
+        foreach ($dirs as $dir)
+        {
+            if ($dir === '')
+                continue;
+            $file = rtrim($dir, '/\\') . '/' . $name . ($windows ? '.exe' : '');
+            if (is_file($file) && ($windows || is_executable($file)))
+                return $file;
+        }
         return null;
+    }
+
+    /** The file that is nothing, to read as a program's input. */
+    private static function Nothing(): string
+    {
+        return PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+    }
+
+    /**
+     * A program's output we read: a pipe, but a socket on Windows, where a pipe can't be waited on (reading one
+     * blocks, so a program filling the other would hang both).
+     */
+    private static function Out(): array
+    {
+        return PHP_OS_FAMILY === 'Windows' ? ['socket'] : ['pipe', 'w'];
     }
 
     /** Runs $argv (no shell) with stdout into $outFile; returns the exit code, stderr in $err. */
     private static function Run(array $argv, string $outFile, string &$err): int
     {
-        $p = proc_open($argv, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $outFile, 'w'], 2 => ['pipe', 'w']], $pipes);
+        $p = proc_open($argv, [0 => ['file', self::Nothing(), 'r'], 1 => ['file', $outFile, 'w'], 2 => self::Out()], $pipes);
         if (!is_resource($p))
             return -1;
         $err = self::Drain($p, $pipes[2], self::TIMEOUT);
@@ -172,7 +209,7 @@ final class Raw
 
     private static function Capture(array $argv, string &$err, int $timeout): string
     {
-        $p = proc_open($argv, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $p = proc_open($argv, [0 => ['file', self::Nothing(), 'r'], 1 => self::Out(), 2 => self::Out()], $pipes);
         if (!is_resource($p))
             return '';
         $out = self::Drain($p, $pipes[1], $timeout, $pipes[2], $err);

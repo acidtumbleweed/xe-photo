@@ -26,9 +26,9 @@
         }
     },
     "scripts": {
-        "build": "phpxe build pages build --config=phpxe.json --format=php",
+        "build": "@php vendor/bin/phpxe build pages build --config=phpxe.json --format=php",
         "test": [
-            "php tests/run.php",
+            "@php tests/run.php",
             "node tests/develop.test.mjs"
         ]
     },

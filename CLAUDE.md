@@ -49,3 +49,12 @@ templates). README.md has the map of the code.
 - Tests (must stay green): `composer test` (`php tests/run.php` + `node tests/develop.test.mjs`). UI checks: Playwright
   against `XEPHOTO_MEDIA_ROOTS=/tmp/cards XEPHOTO_LIBRARY=/tmp/lib php -S 127.0.0.1:8150 -t public` after
   `php tests/Fixtures.php /tmp/cards`, and a real window with `phpxe-desktop run` (WebKitGTK).
+- **Windows** (README "On Windows"): every path is kept with forward slashes (`Sources::Real` instead of
+  `realpath`, `Sources::Slashes` for one from a dialog or the environment, `UNIX_PATHS` in `Photos::List`): never
+  compare or cut a path that didn't come through them. Home = `Sources::Home()` (USERPROFILE), a whole disk =
+  `IsDisk`, rooted = `IsAbsolute`. Cards = `Sources::DefaultDrives()` (every letter but SystemDrive; a drive is the
+  mount itself) beside the media roots, which are empty there; `XEPHOTO_MEDIA_ROOTS` is split at `;`. No eject
+  (`Card::CanEject`, the button isn't drawn). The decoder = `Raw::Find` (`<name>.exe`, `Raw::$tools` = <data>/tools
+  first, then PATH), its input `NUL`, its output read through a socket (`Raw::Out`: a Windows pipe can't be waited
+  on), hint = `Raw::Hint()`. Tests that need a shell-script stand-in are skipped there; region "Windows" in
+  tests/run.php checks the rest anywhere. Not run on a real Windows machine yet.

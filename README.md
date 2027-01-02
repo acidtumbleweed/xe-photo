@@ -124,6 +124,22 @@ composer test
 This runs `php tests/run.php` (cards, listing, previews, EXIF, import, edits, RAW decoding with a stand-in decoder) and `node tests/develop.test.mjs`
 (the develop pipeline: every control, RAW headroom, and that an export in strips matches the whole).
 
+## On Windows
+
+xe-photo runs on Windows 10 and 11 (x86_64). Install phpxe-desktop with its `install.ps1`, then get xe-photo from
+xe-market, or download `xe-photo-windows-x86_64.exe` from the releases page and run it.
+
+- **Cards** are drives there: any drive with a `DCIM` folder shows up as a card under its letter (`E:`), within a
+  few seconds of putting it in. The drive Windows is on is never looked at.
+- **Ejecting** is Windows' own job: there's no eject button. Use the Safely Remove Hardware icon by the clock, or
+  right-click the drive in File Explorer.
+- **The library** starts as `Pictures\xe-photo` in your profile folder. Paths are shown with forward slashes.
+- **RAW files** need LibRaw's decoder, which Windows has no package for. Download LibRaw for Windows from
+  libraw.org and copy what's in its `bin` folder (`dcraw_emu.exe`, `raw-identify.exe` and the files beside them)
+  into `%APPDATA%\com.acidtumbleweed.xephoto\tools`, or any folder on your PATH. Without it RAW files show the
+  camera's own preview, and the editor says where the decoder goes.
+- Security software that blocks the app: phpxe-desktop's docs/WINDOWS.md has the fixes.
+
 ## How it's put together
 
 | Where | What |

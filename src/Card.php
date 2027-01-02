@@ -2,12 +2,27 @@
 
 namespace XePhoto;
 
-/** Taking a card out safely: the desktop's own eject (gio), else umount. Fixed programs and arguments, no shell. */
+/**
+ * Taking a card out safely: the desktop's own eject (gio), else umount. Fixed programs and arguments, no shell.
+ * Not on Windows (`CanEject`): it has no program for it, so the button isn't shown and Windows' own
+ * "Safely Remove Hardware" is the way.
+ */
 final class Card
 {
+    /** What to do instead where the app can't eject. */
+    public const WINDOWS_HINT = 'Eject it from Windows: the Safely Remove Hardware icon by the clock, or right-click the drive in File Explorer.';
+
+    /** Whether this system has a way to eject from here. */
+    public static function CanEject(?bool $windows = null): bool
+    {
+        return !($windows ?? PHP_OS_FAMILY === 'Windows');
+    }
+
     /** null when it's out, else why not. */
     public static function Eject(string $mount): ?string
     {
+        if (!self::CanEject())
+            return self::WINDOWS_HINT;
         $errors = [];
         foreach ([['gio', 'mount', '-e', $mount], ['udisksctl', 'unmount', '-p', self::Device($mount) ?? ''], ['umount', $mount]] as $cmd)
         {

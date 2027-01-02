@@ -19,7 +19,8 @@ use XePhoto\Templates;
 use XePhoto\Tests\Fixtures;
 use XeAgent\Client\XeAgentError;
 
-$tmp = sys_get_temp_dir() . '/xe-photo-test-' . getmypid();
+// Its real path, forward slashes: what the app's own paths are compared with (Windows' temp folder has a short name).
+$tmp = Sources::Real(sys_get_temp_dir()) . '/xe-photo-test-' . getmypid();
 mkdir($tmp, 0775, true);
 register_shutdown_function(function () use ($tmp) {
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($tmp, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
@@ -120,7 +121,10 @@ $info = $tags(0, 255, 0x20, 0);
 check('Exif::Info leaves out an unknown mode or metering, and the flash of a camera without one', $info == ['Exposure compensation' => '0 EV'], json_encode($info));
 check('Exif::Info flash fired', ($tags(1, 5, 0x19, 1)['Flash'] ?? '') === 'Fired');
 
-// A RAW file PHP can't read: a stand-in raw-identify (its real output) fills in the details.
+// A RAW file PHP can't read: a stand-in raw-identify (its real output) fills in the details. The stand-in is a
+// shell script, so not on Windows.
+if (PHP_OS_FAMILY !== 'Windows')
+{
 mkdir("$tmp/bin");
 file_put_contents("$tmp/bin/raw-identify", <<<'SH'
 #!/bin/sh
@@ -130,12 +134,13 @@ SH);
 chmod("$tmp/bin/raw-identify", 0755);
 file_put_contents("$tmp/unread.orf", 'IIRO');
 $path = (string)getenv('PATH');
-putenv("PATH=$tmp/bin:$path");
+putenv("PATH=$tmp/bin" . PATH_SEPARATOR . $path);
 $info = Exif::Details(['path' => "$tmp/unread.orf", 'raw' => true]);
 check('Exif::Details: raw-identify fills in what PHP can\'t read, without the maker\'s own codes', $info == ['Camera' => 'Olympus TESTCAM', 'Lens' => '85mm F1.8 Test',
     'Aperture' => 'f/5.6', 'Shutter' => '1/30 s', 'ISO' => '800', 'Focal length' => '85 mm', 'Taken' => '4 Dec 2026, 10:30'], json_encode($info));
 check('Exif::Details: only for RAW files', Exif::Details(['path' => "$tmp/unread.orf", 'raw' => false]) === []);
 putenv("PATH=$path");
+}
 check('raw-identify: an unknown date, lens or aperture is left out', Raw::Identified("Timestamp: Thu Jan  1 00:00:00 1970\n\tLens: \nAperture: f/0.0\n") === []);
 
 $edited = Fixtures::Jpeg(Fixtures::Picture(300, 200));
@@ -180,7 +185,9 @@ check('Develop groups: Light, Colour, Detail, Lens', array_column(Develop::Group
 check('hidden settings (white balance, focus point) are no sliders', !in_array('wb_r', array_column(array_merge(...array_column(Develop::Groups([]), 'sliders')), 'key'), true));
 check('Clean keeps 4 decimals for fine settings', Develop::Clean(['wb_r' => 1.23456, 'focus_x' => 2])['wb_r'] === 1.2346 && Develop::Clean(['focus_x' => 2])['focus_x'] === 1.0);
 // The window's pipeline (develop.js) must know the same settings with the same defaults, and the same apertures.
-$js = shell_exec('node --input-type=module -e ' . escapeshellarg("import { DEFAULTS, APERTURES, RANGES, TEMPLATES } from '" . __DIR__ . "/../public/js/develop.js'; console.log(JSON.stringify({ DEFAULTS, APERTURES, RANGES, TEMPLATES }))"));
+// Node imports an absolute Windows path only as a file: address.
+$developJs = (PHP_OS_FAMILY === 'Windows' ? 'file:///' : '') . str_replace('\\', '/', __DIR__) . '/../public/js/develop.js';
+$js = shell_exec('node --input-type=module -e ' . escapeshellarg("import { DEFAULTS, APERTURES, RANGES, TEMPLATES } from '$developJs'; console.log(JSON.stringify({ DEFAULTS, APERTURES, RANGES, TEMPLATES }))"));
 $js = json_decode((string)$js, true);
 $php = array_map(fn($s) => $s[5], Develop::SLIDERS);
 check('develop.js DEFAULTS = Develop::SLIDERS', is_array($js) && array_map('floatval', $js['DEFAULTS']) == array_map('floatval', $php) && array_keys($js['DEFAULTS']) === array_keys($php), json_encode($js['DEFAULTS'] ?? null));
@@ -214,7 +221,7 @@ check('Templates: Delete', array_column($templates->All(), 'name') === ['Cool'])
 
 $store->Set('folders', []);
 $f = $sources->AddFolder($lib);
-check('AddFolder', $sources->Find($f['id'])['path'] === realpath($lib));
+check('AddFolder', $sources->Find($f['id'])['path'] === Sources::Real($lib));
 check('a photo in an added folder is Inside', $sources->Inside(Import::Destination($photos[0], $lib)) !== null);
 $sources->RemoveFolder($f['id']);
 check('RemoveFolder', $sources->Folders() === []);
@@ -223,8 +230,10 @@ check('a whole disk is refused as a folder', $ok);
 
 // endregion
 
-// region RAW decoding (a fake decoder that takes dcraw's arguments: no LibRaw needed)
+// region RAW decoding (a fake decoder that takes dcraw's arguments: no LibRaw needed; a shell script, so not on Windows)
 
+if (PHP_OS_FAMILY !== 'Windows')
+{
 $fake = "$tmp/fake-dcraw";
 file_put_contents($fake, <<<'SH'
 #!/bin/sh
@@ -271,8 +280,9 @@ check('the half-size one stays', is_file($half));
 putenv('XEPHOTO_RAW_DECODER=none');
 check('XEPHOTO_RAW_DECODER=none: no decoder (the editor shows the camera preview and how to install one)', Raw::Decoder() === null);
 try { $rawCache->Decoded(['key' => 'k3'] + $rawPhoto, true); $err = ''; } catch (RuntimeException $e) { $err = $e->getMessage(); }
-check('without a decoder, the install hint', $err === Raw::INSTALL_HINT);
+check('without a decoder, the install hint', $err === Raw::Hint());
 putenv('XEPHOTO_RAW_DECODER');
+}
 
 // endregion
 
@@ -393,7 +403,7 @@ check('AI plan: import as JPEG, 75%, half size, no folder for an import',
     $r['action'] === 'import' && $r['format'] === 'jpeg' && $r['quality'] === 75 && $r['scale'] === 50 && $r['folder'] === '', json_encode($r));
 $p = Ai::CleanPlan(['action' => 'export', 'scope' => 'new', 'format' => 'original', 'quality' => 400, 'scale' => -3, 'folder' => '~/Exports'], ['source' => ['kind' => 'library']]);
 check('AI plan: exports are JPEGs, "new" only on a card, numbers in range, ~ is home',
-    $p['format'] === 'jpeg' && $p['scope'] === 'all' && $p['quality'] === 100 && $p['scale'] === 1 && $p['folder'] === rtrim(getenv('HOME'), '/') . '/Exports', json_encode($p));
+    $p['format'] === 'jpeg' && $p['scope'] === 'all' && $p['quality'] === 100 && $p['scale'] === 1 && $p['folder'] === Sources::Home() . '/Exports', json_encode($p));
 check('AI plan: a relative folder is dropped (the person picks one)', Ai::CleanPlan(['action' => 'export', 'folder' => 'Exports'])['folder'] === '');
 check('AI plan: anything else is "none"', Ai::CleanPlan(['action' => 'delete'])['action'] === 'none');
 
@@ -410,5 +420,43 @@ check('no temporary files left', glob(dirname($r['to']) . '/.*tmp') === []);
 
 // endregion
 
-echo $fails ? "\n$fails of $count failed.\n" : "\nAll $count passed.\n";
+// region Windows (what differs there, checked anywhere)
+
+check('Slashes: backslashes become forward slashes on Windows only',
+    Sources::Slashes('E:\\DCIM\\100CANON\\a.CR2', true) === 'E:/DCIM/100CANON/a.CR2' && Sources::Slashes('a\\b', false) === 'a\\b');
+check('IsDisk: a whole disk is / or a drive', Sources::IsDisk('/') && Sources::IsDisk('E:/') && Sources::IsDisk('e:') && !Sources::IsDisk('E:/DCIM') && !Sources::IsDisk('/home'));
+check('IsAbsolute: /…, C:/… and C:\\…', Sources::IsAbsolute('/a') && Sources::IsAbsolute('C:/a') && Sources::IsAbsolute('C:\\a') && !Sources::IsAbsolute('a/b') && !Sources::IsAbsolute('C:a'));
+$drives = Sources::DefaultDrives(true, 'C:');
+check('Windows: every drive but Windows\' own may be a card', count($drives) === 25 && !in_array('C:/', $drives, true) && in_array('E:/', $drives, true));
+check('elsewhere there are no drives, and Windows has no media folders', Sources::DefaultDrives(false) === [] && Sources::DefaultMediaRoots(true) === []);
+putenv('XEPHOTO_MEDIA_ROOTS=C:\\cards;D:\\more');
+check('XEPHOTO_MEDIA_ROOTS on Windows: ; between folders, and no drives then', Sources::DefaultMediaRoots(true) === ['C:\\cards', 'D:\\more'] && Sources::DefaultDrives(true) === []);
+putenv('XEPHOTO_MEDIA_ROOTS');
+// A drive is a card itself: its root holds DCIM.
+mkdir("$tmp/drive/DCIM/100TEST", 0775, true);
+file_put_contents("$tmp/drive/DCIM/100TEST/A.JPG", Fixtures::Jpeg(Fixtures::Picture(30, 20)));
+$asDrive = new Sources($store, [], "$tmp/Pictures/xe-photo", ["$tmp/drive/", "$tmp/no-such-drive/"]);
+$found = $asDrive->Cards();
+check('a drive with DCIM is a card', count($found) === 1 && $found[0]['path'] === "$tmp/drive" && $found[0]['root'] === "$tmp/drive/DCIM" && $found[0]['name'] === "$tmp/drive", json_encode($found));
+$listed = Photos::List($found[0]['root']);
+check('its photos are listed with forward slashes and are inside it', count($listed) === 1 && $listed[0]['path'] === "$tmp/drive/DCIM/100TEST/A.JPG"
+    && $asDrive->Inside($listed[0]['path']) === $listed[0]['path'] && $asDrive->Inside("$tmp/test.sqlite") === null, json_encode($listed));
+$savedHome = getenv('HOME');
+putenv('HOME');
+putenv('USERPROFILE=C:\\Users\\you');
+check('Home on Windows: the profile folder, forward slashes', Sources::Home(true) === 'C:/Users/you', Sources::Home(true));
+putenv('USERPROFILE');
+putenv("HOME=$savedHome");
+check('Card: no eject on Windows, with what to do instead', !XePhoto\Card::CanEject(true) && XePhoto\Card::CanEject(false) && str_contains(XePhoto\Card::WINDOWS_HINT, 'Safely Remove'));
+mkdir("$tmp/wintools");
+file_put_contents("$tmp/wintools/dcraw_emu.exe", 'x');
+check('the decoder on Windows is <name>.exe, found in the app\'s tools folder first', Raw::Find('dcraw_emu', ['', "$tmp/none", "$tmp/wintools\\"], true) === "$tmp/wintools/dcraw_emu.exe"
+    && Raw::Find('dcraw_emu', ["$tmp/wintools"], false) === null);
+Raw::$tools = ['C:/Users/you/AppData/Roaming/com.acidtumbleweed.xephoto/tools'];
+check('the Windows hint names LibRaw and the tools folder', str_contains(Raw::Hint(true), 'libraw.org') && str_contains(Raw::Hint(true), 'xephoto/tools') && Raw::Hint(false) === Raw::INSTALL_HINT);
+Raw::$tools = [];
+
+// endregion
+
+echo $fails ? "\n$fails of $count failed.\n"  : "\nAll $count passed.\n";
 exit($fails ? 1 : 0);

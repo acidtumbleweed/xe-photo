@@ -58,3 +58,8 @@ templates). README.md has the map of the code.
   first, then PATH), its input `NUL`, its output read through a socket (`Raw::Out`: a Windows pipe can't be waited
   on), hint = `Raw::Hint()`. Tests that need a shell-script stand-in are skipped there; region "Windows" in
   tests/run.php checks the rest anywhere. Not run on a real Windows machine yet.
+- **A PHP without JPEG** (static runtimes up to build 2 had a gd with PNG and GIF only; the Windows app runs on
+  one): `Previews::CanJpeg()` false = nothing is decoded: `Thumb` gives a RAW file's embedded preview whole
+  (`<key>.whole.jpg`, with `Turned()` = an EXIF orientation written in front, so the window turns it) and any other
+  photo itself; `Large` the same. Anything new that needs gd's JPEG asks `CanJpeg()` first. `Embedded` only takes
+  JPEGs that can be shown (`Showable`: SOF0–2), never a CR2's lossless sensor data.
